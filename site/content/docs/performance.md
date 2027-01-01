@@ -1,27 +1,32 @@
 +++
 title = "Performance"
-description = "Receive throughput and latency of rawether's block ring, frame ring and plain paths against libpcap (the pcap crate) and pnet_datalink, measured over a veth pair, with the method and the command to reproduce it."
+description = "Receive rate and latency of rawether's AF_PACKET rings against libpcap (pcap crate) and pnet_datalink, with the method and the command to reproduce it."
 weight = 125
 
 [extra]
+seo_title = "AF_PACKET vs libpcap vs pnet: Rust benchmarks · rawether"
 group = "Help"
 +++
 
-Measured on 2026-11-09 with `scripts/bench.sh --docker`: Linux 7.0.14 (Docker Desktop, linuxkit), 14 CPUs, aarch64, Rust 1.99.1.
+By default a frame reaches you in tens of microseconds, as with libpcap. The block ring receives 2.7 M frames/s without loss, 1.9× libpcap's rate.
 
 | Receiver | Frames/s received | Received of 500 000 | Latency p50 | p99 | max |
 |---|---|---|---|---|---|
-| rawether, block ring (default) | 2 774 k | 100.0 % | 513 µs | 949 µs | 1 157 µs |
-| rawether, frame ring (`RxMode::low_latency()`) | 1 661 k | 100.0 % | 15 µs | 41 µs | 108 µs |
-| rawether, plain (`recvmsg`) | 968 k | 50.5 % | 16 µs | 40 µs | 130 µs |
-| pcap 2 (libpcap, immediate mode) | 1 563 k | 100.0 % | 15 µs | 35 µs | 135 µs |
-| pnet_datalink 0.35 | 1 223 k | 57.2 % | 16 µs | 47 µs | 1 896 µs |
+| rawether, frame ring (default) | 1 164 k | 100.0 % (worst run 99.7 %) | 30 µs | 906 µs | 2 985 µs |
+| rawether, block ring (`RxMode::throughput()`) | 2 686 k | 100.0 % | 544 µs | 2 304 µs | 4 993 µs |
+| rawether, plain (`recvmsg`) | 1 761 k | 96.2 % (worst run 90.9 %) | 38 µs | 1 319 µs | 3 332 µs |
+| pcap 2 (libpcap, immediate mode) | 1 441 k | 100.0 % | 41 µs | 1 264 µs | 3 126 µs |
+| pnet_datalink 0.35 | 1 102 k | 53.6 % (worst run 52.2 %) | 39 µs | 895 µs | 2 193 µs |
+
+Medians of five runs over a virtual Ethernet pair on 2027-01-01: Linux 7.0.14 (Docker Desktop), 14 CPUs, aarch64, Rust 1.101.0. The machine was busy with other work, which shows in the p99 and max columns.
 
 ## Reading the numbers
 
-- **Throughput: the block ring.** The TPACKET_V3 ring keeps up with a saturating sender and receives every frame, at about 1.8× libpcap's rate. Paths that copy one frame per system call (rawether plain, pnet) fall behind and the kernel drops the rest. Those drops are counted, not hidden: see `stats()`.
-- **Latency: the frame ring.** A block ring hands over a block when it is full or when `retire_ms` (1 ms) expires, so a lone frame waits up to a millisecond. The TPACKET_V2 frame ring wakes per frame, at about 15 µs, and still receives every frame at saturation: the same design as libpcap's immediate mode, slightly faster. The plain path has the same latency but drops at saturation.
-- **These are comparisons on one machine.** Docker Desktop runs a VM, so absolute numbers on bare metal will differ.
+- **For latency, use the frame ring, the default.** Each frame wakes the reader as it arrives. Its p50 and those of the plain path, libpcap and pnet differ by less than this machine's noise. On the block ring a lone frame waits for the block timeout, 1 ms.
+- **For throughput, use the block ring.** The frame ring is in libpcap's range.
+- **To ride out a paused reader, enlarge the ring.** The frame ring's 4 096 slots hold 3 ms of this flood, and it lost up to 0.3 %. libpcap's buffer holds about three times as many of these short frames, and it lost none.
+- **One system call per frame cannot keep up** with this sender: see the plain path and pnet.
+- **Measure on your own hardware.** A virtual pair inside a VM is not a network card: the table compares receivers on one machine.
 
 ## Method
 

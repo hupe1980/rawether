@@ -30,7 +30,7 @@
   <meta name="theme-color" content="#0a0e17" media="(prefers-color-scheme: dark)">
   <meta property="og:type" content="{% block og_type %}website{% endblock %}">
   <meta property="og:site_name" content="rawether">
-  <meta property="og:locale" content="en">
+  <meta property="og:locale" content="en_US">
   <meta property="og:title" content="{{ page_title }}">
   <meta property="og:description" content="{{ page_description }}">
   <meta property="og:url" content="{{ canonical | safe }}">
@@ -42,6 +42,7 @@
   <meta name="twitter:title" content="{{ page_title }}">
   <meta name="twitter:description" content="{{ page_description }}">
   <meta name="twitter:image" content="{{ get_url(path=config.extra.og_image) }}">
+  <link rel="alternate" type="text/plain" title="llms.txt" href="{{ get_url(path='llms.txt') }}">
   <link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
   <link rel="apple-touch-icon" href="{{ get_url(path='apple-touch-icon.png') }}">
   <link rel="stylesheet" href="{{ get_url(path='style.css', cachebust=true) }}">

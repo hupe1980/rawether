@@ -40,6 +40,18 @@ jobs:
       - run: cargo test
       - run: scripts/veth-test.sh
       - run: cargo publish --dry-run --locked
+      # The parts list of what is published, attached to the release. Built here, where the token
+      # can only read.
+      - name: Software bill of materials (CycloneDX)
+        run: |
+          cargo install cargo-cyclonedx --version 0.5.10 --locked
+          cargo cyclonedx --target all --format json --spec-version 1.6 --override-filename "rawether-${GITHUB_REF_NAME#v}.cdx"
+          jq -e '.metadata.component.name == "rawether" and (.components | length) > 0' rawether-*.cdx.json >/dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom
+          path: rawether-*.cdx.json
+          if-no-files-found: error
 
   publish:
     needs: guard
@@ -69,9 +81,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read # the SBOM from the guard job
     steps:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "rawether $GITHUB_REF_NAME"
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name sbom
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "rawether $GITHUB_REF_NAME" rawether-*.cdx.json

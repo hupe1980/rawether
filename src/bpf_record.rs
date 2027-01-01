@@ -137,7 +137,7 @@ mod tests {
         std::iter::from_fn(|| next(buf, &mut pos, l)).collect()
     }
 
-    /// Spec 003 SR-001: three records of each platform's layout are read back, FreeBSD's
+    /// Threat model T-13: three records of each platform's layout are read back, FreeBSD's
     /// 26-octet minimum header included (the audit's H1).
     #[test]
     fn records_of_both_layouts_are_read() {
@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(u16::from_ne_bytes([buf[24], buf[25]]), 26);
     }
 
-    /// Spec 003 SR-001: malformed and truncated records end the parse, nothing is read outside.
+    /// Threat model T-13: malformed and truncated records end the parse, nothing is read outside.
     #[test]
     fn malformed_records_end_the_buffer() {
         for l in [Layout::MACOS, Layout::FREEBSD_LP64] {
@@ -188,7 +188,7 @@ mod tests {
         }
     }
 
-    /// Spec 003 SR-001: random buffers never panic and every frame lies inside the buffer.
+    /// Threat model T-13: random buffers never panic and every frame lies inside the buffer.
     #[test]
     fn random_buffers_never_escape() {
         let mut x: u64 = 0x2545_f491_4f6c_dd1d;

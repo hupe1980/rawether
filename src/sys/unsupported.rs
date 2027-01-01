@@ -12,7 +12,7 @@ use crate::packet::{MacAddr, Packet, RxPath, Stats, TimestampInfo, TxErrors, TxT
 fn unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "raw Ethernet sockets are supported on Linux, macOS and the BSDs only",
+        "raw Ethernet sockets are supported on Linux, macOS and FreeBSD only",
     )
 }
 
@@ -45,7 +45,10 @@ impl Inner {
     pub(crate) fn send_at(&self, _: &[u8], _: u64) -> io::Result<()> {
         match self.0 {}
     }
-    pub(crate) fn send_batch(&mut self, _: &[&[u8]]) -> io::Result<usize> {
+    pub(crate) fn send_batch_at(&self, _: &[(&[u8], u64)]) -> io::Result<usize> {
+        match self.0 {}
+    }
+    pub(crate) fn send_batch(&self, _: &[&[u8]]) -> io::Result<usize> {
         match self.0 {}
     }
     pub(crate) fn stats(&mut self) -> io::Result<Stats> {

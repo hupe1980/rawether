@@ -1,10 +1,10 @@
-//! Reading TPACKET_V3 ring blocks.
+//! Reading ring blocks (TPACKET_V3) and ring slots (TPACKET_V2).
 //!
-//! The kernel fills a block with frames and hands it to user space by setting
-//! `TP_STATUS_USER` in its header. Everything here works on a byte slice holding one block, so
-//! it is tested on any platform over synthetic blocks; the Linux backend hands it the block
+//! The kernel fills a block with frames, or a slot with one frame, and hands it to user space by
+//! setting `TP_STATUS_USER` in its header. Everything here works on a byte slice holding it, so
+//! it is tested on any platform over synthetic blocks; the Linux backend hands it one
 //! only after it has observed the status bit with acquire ordering. Every offset the kernel
-//! wrote is checked against the block's length before it is used.
+//! wrote is checked against the slice's length before it is used.
 
 /// Layout of `struct tpacket_block_desc` / `tpacket_hdr_v1` (`<linux/if_packet.h>`).
 pub(crate) mod block {
@@ -26,6 +26,9 @@ pub(crate) mod frame {
     pub const VLAN_TCI: usize = 32;
     pub const VLAN_TPID: usize = 36;
     pub const HDR: usize = 48;
+    /// `sll_pkttype` of the `sockaddr_ll` after the header.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub const SLL_PKTTYPE: usize = 48 + 10;
 }
 
 /// Layout of `struct tpacket2_hdr` (the per-frame ring). The header is followed by a
@@ -52,6 +55,7 @@ pub(crate) mod status {
     pub const VLAN_TPID_VALID: u32 = 1 << 6;
     #[cfg_attr(not(test), allow(dead_code))]
     pub const TS_SOFTWARE: u32 = 1 << 29;
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
     pub const TS_RAW_HARDWARE: u32 = 1 << 31;
 }
 
@@ -156,16 +160,15 @@ impl FrameMeta {
 
     /// The tag the driver stripped, as `(tpid, tci)`, if any.
     pub(crate) fn stripped_vlan(&self) -> Option<(u16, u16)> {
-        if self.status & status::VLAN_VALID == 0 {
-            return None;
-        }
-        let tpid = if self.status & status::VLAN_TPID_VALID != 0 && self.vlan_tpid != 0 {
-            self.vlan_tpid
-        } else {
-            0x8100
-        };
-        Some((tpid, self.vlan_tci))
+        stripped_vlan(self.status, self.vlan_tpid, self.vlan_tci)
     }
+}
+
+/// The stripped tag that packet metadata with these `TP_STATUS_*` bits carries, as `(tpid, tci)`.
+/// Without a TPID it is an 802.1Q tag.
+pub(crate) fn stripped_vlan(status: u32, tpid: u16, tci: u16) -> Option<(u16, u16)> {
+    let known = status & status::VLAN_TPID_VALID != 0 && tpid != 0;
+    (status & status::VLAN_VALID != 0).then_some((if known { tpid } else { 0x8100 }, tci))
 }
 
 /// Where the reader is inside the current block.
@@ -267,7 +270,7 @@ pub(crate) mod tests {
         assert!(cur.next(&blk).is_none());
     }
 
-    /// Threat model T-01 (SR-001).
+    /// Threat model T-01.
     #[test]
     fn a_block_still_owned_by_the_kernel_is_not_read() {
         let mut blk = synthetic_block(4096, &[(&[0u8; 60], 0, None)]);
@@ -275,7 +278,7 @@ pub(crate) mod tests {
         assert!(Cursor::start(&blk).is_none());
     }
 
-    /// Threat model T-01 (SR-001).
+    /// Threat model T-01.
     #[test]
     fn offsets_that_point_outside_the_block_end_the_walk() {
         let mut blk = synthetic_block(4096, &[(&[0u8; 60], 0, None), (&[0u8; 60], 0, None)]);
@@ -314,7 +317,7 @@ pub(crate) mod tests {
         s
     }
 
-    /// Spec 016 SR-001: a good slot is read; offsets outside the slot or a kernel-owned slot are
+    /// Threat model T-01: a good slot is read; offsets outside the slot or a kernel-owned slot are
     /// refused.
     #[test]
     fn a_frame_ring_slot_is_read_only_when_it_holds_together() {

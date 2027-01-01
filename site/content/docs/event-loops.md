@@ -1,9 +1,10 @@
 +++
 title = "Event loops and async"
-description = "Use a rawether socket in an event loop: AsFd and AsRawFd, non-blocking receive, poll, mio and a tokio AsyncFd example, without an async runtime dependency in the crate."
+description = "Drive a raw Ethernet socket from tokio, mio, epoll or poll in Rust: non-blocking receive through AsFd, with no async dependency in the crate."
 weight = 80
 
 [extra]
+seo_title = "Raw Ethernet sockets with tokio, mio and poll · rawether"
 group = "Guides"
 +++
 
@@ -15,6 +16,8 @@ rawether has no async runtime dependency. A `Socket` is a file descriptor that b
 2. Register `sock.as_fd()` (or `as_raw_fd()`) for readability.
 3. When it is readable, call `try_recv()` until it returns `Ok(None)`.
 4. Wait again.
+
+`try_recv` also reports a lost link: once the frames that came before it are read, it returns an error naming the interface, so a loop that only polls learns of it too.
 
 Step 3 matters with edge-triggered loops (epoll in `EPOLLET` mode, mio, tokio): you are woken once per change, not once per frame, so drain everything that is waiting.
 
@@ -43,11 +46,11 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-This needs tokio's `net` and `rt` features. Each `Packet` borrows the socket only inside the `while let` body, so the borrow checker keeps you from holding a frame across an `.await`. Sending needs only `&Socket`, so `ready.get_inner().send(&frame)` works while you hold the guard. Older tokio releases spell the constructor `AsyncFd::with_interest`.
+This needs tokio's `net` and `rt` features. Each `Packet` borrows the socket only inside the `while let` body, so the borrow checker keeps you from holding a frame across an `.await`. Sending needs only `&Socket`, so `ready.get_inner().send(&frame)` works while you hold the guard.
 
 ## A dedicated thread
 
-For the lowest latency, a blocking receive on its own thread is often simplest. It wakes exactly when a frame or block arrives:
+For the lowest latency, a blocking receive on its own thread is often simplest. It wakes when a frame arrives:
 
 ```rust
 std::thread::spawn(move || -> std::io::Result<()> {
@@ -59,10 +62,10 @@ std::thread::spawn(move || -> std::io::Result<()> {
 });
 ```
 
-`Socket` is `Send`, so it can move to that thread. It is not `Sync`: receiving needs `&mut`, so one thread owns the receive side.
+`Socket` is `Send`, so it can move to that thread. It is not `Sync`, on any platform: one thread owns a socket. To receive on several threads, open a socket for each and let them [share the interface](@/docs/receiving.md#several-sockets-one-interface).
 
 On Linux, call `drop_capabilities()` before spawning threads: capabilities are per thread, so it refuses while another thread exists. A multi-threaded tokio runtime starts its workers when it is built, so open the sockets and drop the privilege in a plain `fn main` first, then build the runtime (`tokio::runtime::Runtime::new()`) and move the sockets in. The `current_thread` example above starts no threads, so it can drop inside.
 
 ## Ring readiness
 
-On the ring path, the descriptor becomes readable when the kernel hands over a block. With the default 1 ms `retire_ms`, a lone frame wakes you within about a millisecond. A burst arrives as a few full blocks, many frames per wake-up. If you need sub-millisecond wake-ups for sparse traffic, use `RxMode::Plain`.
+By default the descriptor becomes readable as soon as a frame is in the ring. With the block ring (`RxMode::throughput()`), it becomes readable when the kernel hands over a block: a burst arrives as a few full blocks, many frames per wake-up, and a lone frame wakes you after the block timeout, `retire_ms`, a millisecond at least.

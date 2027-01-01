@@ -18,7 +18,7 @@ fmt-check:
     @echo "==> gate: fmt-check"
     cargo fmt --all --check
 
-# Clippy on the host and on the other backends (cross-checked).
+# Clippy on the host and on the other backends (cross-checked); the fuzz targets still build.
 lint:
     @echo "==> gate: lint"
     cargo clippy --all-targets -- -D warnings
@@ -29,6 +29,7 @@ lint:
     cargo clippy --all-targets --target i686-unknown-linux-gnu -- -D warnings
     cargo clippy --all-targets --target x86_64-unknown-linux-musl -- -D warnings
     cargo clippy --all-targets --target aarch64-unknown-linux-musl -- -D warnings
+    RUSTFLAGS='--cfg fuzzing' cargo check --manifest-path fuzz/Cargo.toml --bins --target-dir fuzz/target/check
 
 test:
     @echo "==> gate: test"
@@ -44,6 +45,8 @@ doc:
 deny:
     @echo "==> gate: deny"
     cargo deny check
+    cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check advisories licenses sources
+    cargo deny --manifest-path bench/Cargo.toml --config deny.toml check advisories licenses sources
 
 msrv:
     @echo "==> gate: msrv"
@@ -60,10 +63,25 @@ package:
 site:
     @echo "==> gate: site"
     cd site && zola check && zola build
+    just llms
 
-# The pure modules under Miri (system calls are skipped).
+# `llms.txt` lists every documentation page with its current description.
+llms:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    for page in site/content/docs/[a-z]*.md; do
+        slug=$(basename "$page" .md)
+        description=$(sed -n 's/^description = "\(.*\)"$/\1/p' "$page" | head -1)
+        grep -qF "/docs/$slug/): $description" site/static/llms.txt \
+            || { echo "site/static/llms.txt: docs/$slug is missing or its description differs" >&2; status=1; }
+    done
+    exit $status
+
+# The pure modules under Miri (system calls are skipped), with the host's backend and Linux's.
 miri:
     cargo +nightly miri test --lib
+    cargo +nightly miri test --lib --target x86_64-unknown-linux-gnu
 
 # Every fuzz target for `secs` seconds (cargo-fuzz, nightly).
 fuzz secs="60":
@@ -76,27 +94,27 @@ veth:
 veth-docker:
     scripts/veth-test.sh --docker
 
+# The kernel suite on Linux 5.4, 5.15, 6.6 and the newest, each booted in QEMU (needs Docker too).
+kernels:
+    scripts/kernel-test.sh
+
+# Filters against the Linux kernel's own checker and interpreter (any Linux; part of `cargo test`).
+bpf-kernel:
+    cargo test --test bpf_kernel
+
 # The BPF suite on a feth pair (macOS, sudo) or an epair (FreeBSD, root).
 bpf:
     scripts/bpf-test.sh
 
-# The crate never cites the planning directories, and the design records name no private note,
-# local path or e-mail address.
+# The published tree never cites the local planning documents or their identifiers.
 planning-paths:
     #!/usr/bin/env bash
     set -euo pipefail
     echo "==> gate: planning-paths"
-    status=0
-    if grep -rnE '(concepts|specs|\.specify)/' src examples tests Cargo.toml deny.toml; then
-        echo "planning paths in the crate" >&2; status=1
+    published=(src examples tests fuzz/fuzz_targets fuzz/Cargo.toml bench/src bench/Cargo.toml scripts site/content site/templates site/static/llms.txt site/zola.toml Cargo.toml deny.toml README.md SECURITY.md THREAT_MODEL.md CHANGELOG.md .github)
+    if grep -rnIiE '(concepts|specs|\.specify)[/]|\b(spec|record) [0-9]{3}\b|\b(FR|SC|SR)-[0-9]{3}\b|\bconstitution\b' "${published[@]}"; then
+        echo "planning documents cited in the published tree" >&2; exit 1
     fi
-    if grep -rnE 'concepts[/]' README.md SECURITY.md THREAT_MODEL.md CHANGELOG.md site justfile .github; then
-        echo "private notes cited in the published tree" >&2; status=1
-    fi
-    if [[ -d specs ]] && grep -rnE --exclude='incoming-*' 'concept[s]/|/Users/|/home/[a-z]|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}' specs .specify/memory; then
-        echo "private references in the design records" >&2; status=1
-    fi
-    exit $status
 
 # Every action pinned to a full commit SHA with its version as a comment; read-only tokens.
 workflows:

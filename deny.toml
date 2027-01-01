@@ -13,6 +13,12 @@ version = 2
 allow = ["MIT", "Apache-2.0"]
 confidence-threshold = 0.8
 unused-allowed-license = "allow"
+# Dependencies of the fuzz targets and of the benchmark, neither of which is published.
+exceptions = [
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+    { crate = "libloading", allow = ["ISC"] },
+]
+unused-license-exception = "allow"
 
 [bans]
 multiple-versions = "deny"

@@ -20,39 +20,47 @@ pub enum Filter {
     Bpf(Program),
 }
 
-/// The geometry of a TPACKET_V3 receive ring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RingConfig {
-    /// Octets per block: a power of two, a multiple of the page size.
-    pub block_size: u32,
-    /// Blocks in the ring.
-    pub block_count: u32,
-    /// The frame slot size the kernel is told about, in octets. TPACKET_V3 packs frames into a
-    /// block by their own length, so this does not cap a frame; a frame is captured short only
-    /// when the filter returns a smaller snap length or the frame exceeds a block.
-    pub frame_size: u32,
-    /// How long the kernel waits before handing over a block that is not full, in milliseconds.
-    /// This bounds the latency the ring adds when traffic is light.
-    pub retire_ms: u32,
+/// How received frames reach user space.
+///
+/// | Mode | A lone frame arrives | Frames per second | Frames larger than its slot or block |
+/// |---|---|---|---|
+/// | [`FrameRing`](RxMode::FrameRing) | at once | high | whole, through a copy |
+/// | [`BlockRing`](RxMode::BlockRing) | after the block timeout, 1 ms at least | highest | cut and marked |
+/// | [`Plain`](RxMode::Plain) | at once | one system call per frame | whole |
+///
+/// macOS and FreeBSD have one path, the BPF device, whatever the mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RxMode {
+    /// The frame ring with the default geometry, or [`Plain`](RxMode::Plain) where the kernel
+    /// refuses the ring. [`Socket::rx_path`] says which.
+    #[default]
+    Auto,
+    /// A TPACKET_V2 ring: one slot per frame, in memory shared with the kernel, handed over as the
+    /// frame arrives. Opening fails if the kernel refuses it.
+    FrameRing(FrameRingConfig),
+    /// A TPACKET_V3 ring: the kernel packs frames into blocks and hands over a block when it is
+    /// full or its timeout expires. Opening fails if the kernel refuses it.
+    BlockRing(BlockRingConfig),
+    /// One `recvmsg` per frame, and no shared memory.
+    Plain,
 }
 
-impl Default for RingConfig {
-    /// 64 blocks of 64 KiB (4 MiB), 2 KiB frame slots, 1 ms block timeout.
-    ///
-    /// Many small blocks rather than a few large ones: at a low frame rate the kernel retires a
-    /// block after `retire_ms` with whatever it holds — often one frame — so the number of
-    /// blocks is how many frames the ring keeps while the reader is busy. 64 blocks keep 64
-    /// sparse frames, and at line rate a 64 KiB block holds dozens of small frames.
-    fn default() -> RingConfig {
-        RingConfig { block_size: 1 << 16, block_count: 64, frame_size: 2048, retire_ms: 1 }
+impl RxMode {
+    /// The block ring with the default geometry, for recording or counting at high frame rates
+    /// where a millisecond of delay does not matter.
+    pub fn throughput() -> RxMode {
+        RxMode::BlockRing(BlockRingConfig::default())
     }
 }
 
-/// The geometry of a per-frame (TPACKET_V2) receive ring: one slot per frame.
+/// The geometry of a frame ring (TPACKET_V2): one slot per frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameRingConfig {
     /// Octets per slot, headers included (a multiple of 16, 128 to 65 536). A frame larger than
-    /// a slot, less about 80 octets of headers, is captured short and marked truncated.
+    /// a slot, less about 80 octets of headers, is still delivered whole: the kernel queues a copy
+    /// beside the ring, in the receive buffer ([`Config::buffer_size`]), at the cost of one
+    /// system call. Only when that buffer is full is it cut to the slot and marked truncated.
+    /// On a link with jumbo frames, slots that hold them avoid the copy.
     pub frame_size: u32,
     /// Slots in the ring: how many frames can wait while the reader is busy.
     pub frame_count: u32,
@@ -65,29 +73,63 @@ impl Default for FrameRingConfig {
     }
 }
 
-/// How received frames reach user space.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RxMode {
-    /// The ring with the default geometry where the platform has one and the kernel grants it,
-    /// else one system call per frame. [`Socket::rx_path`] says which.
-    #[default]
-    Auto,
-    /// A TPACKET_V3 ring with this geometry. Opening fails if the kernel refuses it (Linux);
-    /// other platforms have no ring and use their only path.
-    Ring(RingConfig),
-    /// A per-frame TPACKET_V2 ring with this geometry: zero-copy like the block ring, but the
-    /// kernel hands over each frame as it arrives, so a lone frame is not held back by a block
-    /// timeout. The lowest latency without losing throughput. Opening fails if the kernel refuses
-    /// it (Linux); other platforms use their only path.
-    FrameRing(FrameRingConfig),
-    /// One `recvmsg` per frame: low latency, but one system call per frame.
-    Plain,
+/// The geometry of a block ring (TPACKET_V3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockRingConfig {
+    /// Octets per block: a power of two, a multiple of the page size. A frame that exceeds a
+    /// block is cut and marked truncated.
+    pub block_size: u32,
+    /// Blocks in the ring.
+    pub block_count: u32,
+    /// The frame size the kernel is told about, in octets. Frames are packed into a block by
+    /// their own length, so this does not cap a frame.
+    pub frame_size: u32,
+    /// How long the kernel waits before handing over a block that is not full, in milliseconds;
+    /// 0 lets the kernel choose by link speed. This bounds the delay when traffic is light.
+    pub retire_ms: u32,
 }
 
-impl RxMode {
-    /// A frame ring with the default geometry: for time-critical receivers.
-    pub const fn low_latency() -> RxMode {
-        RxMode::FrameRing(FrameRingConfig { frame_size: 2048, frame_count: 4096 })
+impl Default for BlockRingConfig {
+    /// 64 blocks of 64 KiB (4 MiB), 1 ms block timeout.
+    ///
+    /// Many small blocks rather than a few large ones: at a low frame rate the kernel hands over a
+    /// block with whatever it holds, often one frame, so the number of blocks is how many frames
+    /// the ring keeps while the reader is busy.
+    fn default() -> BlockRingConfig {
+        BlockRingConfig { block_size: 1 << 16, block_count: 64, frame_size: 2048, retire_ms: 1 }
+    }
+}
+
+/// How a fanout group spreads frames over its sockets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FanoutMode {
+    /// By flow, so that the frames of one flow stay in order on one socket. Flows are told apart
+    /// by IP addresses and ports: frames of other protocols may all reach the same socket.
+    Hash,
+    /// Each socket in turn.
+    LoadBalance,
+    /// By the CPU the frame arrived on.
+    Cpu,
+    /// By the NIC queue the frame arrived on.
+    Queue,
+}
+
+/// Membership in a group of sockets that share one interface's frames (Linux): each frame reaches
+/// one of them. See [`Config::fanout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Fanout {
+    /// The group, a number shared by its sockets within the network namespace.
+    pub group: u16,
+    /// How frames are spread.
+    pub mode: FanoutMode,
+    /// Pass a frame on to another socket of the group when the chosen one is full.
+    pub rollover: bool,
+}
+
+impl Fanout {
+    /// Membership in `group`, without rollover.
+    pub const fn new(group: u16, mode: FanoutMode) -> Fanout {
+        Fanout { group, mode, rollover: false }
     }
 }
 
@@ -102,15 +144,17 @@ pub enum Timestamping {
     /// The NIC's where it stamps received frames, otherwise the kernel's; each frame says which
     /// it got, and [`Socket::timestamping`] what the socket delivers. On Linux the NIC's
     /// device-wide configuration is read first and never lowered: a NIC that already stamps
-    /// (for example for `ptp4l`) is used as it is, and only one that stamps nothing is widened,
-    /// which needs `CAP_NET_ADMIN`.
+    /// (for example for `ptp4l`) is used as it is. One that stamps nothing is switched on, which
+    /// needs `CAP_NET_ADMIN`: for every frame, or for PTP event frames if it can do only those.
     Hardware,
 }
 
-/// A clock a launch time is expressed on.
+/// A clock a launch time is expressed on. The queueing discipline decides which it accepts:
+/// `etf` and `taprio` take [`Tai`](Clock::Tai) only. `fq` takes [`Monotonic`](Clock::Monotonic); it
+/// drops frames timed on the other clocks as far too early before Linux 7.2, which accepts them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Clock {
-    /// International Atomic Time — what `etf` and `taprio` expect.
+    /// International Atomic Time (`CLOCK_TAI`), the time PTP distributes.
     Tai,
     /// `CLOCK_MONOTONIC`.
     Monotonic,
@@ -121,11 +165,12 @@ pub enum Clock {
 /// Launch-time transmission (`SO_TXTIME`, Linux).
 ///
 /// A frame sent with [`Socket::send_at`] leaves at the given time on `clock`. The egress queue
-/// needs a qdisc that honours it (`etf`, or `taprio` in txtime-assisted mode); without one the
-/// launch time is ignored and the frame leaves at once.
+/// needs a queueing discipline that honours it: `etf` (also in the NIC's hardware, or below
+/// `taprio` in txtime-assisted mode), or `fq`; each has its own [`Clock`]. Without one the launch time is ignored and the
+/// frame leaves at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TxTime {
-    /// The clock launch times are on.
+    /// The clock launch times are on. With `etf`, the one it was configured with.
     pub clock: Clock,
     /// `SOF_TXTIME_DEADLINE_MODE`: the time is a deadline rather than an exact launch time.
     pub deadline: bool,
@@ -150,6 +195,7 @@ pub struct Config {
     pub(crate) all_multicast: bool,
     pub(crate) promiscuous: bool,
     pub(crate) rx: RxMode,
+    pub(crate) fanout: Option<Fanout>,
     pub(crate) timestamping: Timestamping,
     pub(crate) tx_timestamping: Timestamping,
     pub(crate) priority: Option<u32>,
@@ -171,6 +217,7 @@ impl Config {
             all_multicast: false,
             promiscuous: false,
             rx: RxMode::Auto,
+            fanout: None,
             timestamping: Timestamping::Software,
             tx_timestamping: Timestamping::Off,
             priority: None,
@@ -228,6 +275,30 @@ impl Config {
         self
     }
 
+    /// Share the interface's frames with the other sockets of a group, for example one per thread
+    /// (Linux; opening fails elsewhere). Every member opens the same interface with the same
+    /// [`Fanout`] and [`see_outgoing`](Config::see_outgoing); each should install the same filter.
+    ///
+    /// A member receives nothing until it has joined, so no frame is delivered twice while a group
+    /// forms; a few frames the group already assigns to it may be missed in that instant.
+    ///
+    /// ```no_run
+    /// use rawether::{Config, Fanout, FanoutMode};
+    ///
+    /// # fn main() -> std::io::Result<()> {
+    /// let config = Config::new("eth0").fanout(Fanout::new(1, FanoutMode::Cpu));
+    /// for _ in 0..4 {
+    ///     let mut sock = config.open()?;
+    ///     std::thread::spawn(move || while let Ok(_frame) = sock.recv(None) { /* ... */ });
+    /// }
+    /// # Ok(()) }
+    /// ```
+    #[must_use]
+    pub fn fanout(mut self, f: Fanout) -> Config {
+        self.fanout = Some(f);
+        self
+    }
+
     /// Receive timestamps.
     #[must_use]
     pub fn timestamping(mut self, t: Timestamping) -> Config {
@@ -261,7 +332,7 @@ impl Config {
     }
 
     /// `PACKET_QDISC_BYPASS` (Linux): frames skip the queueing discipline. Faster, but loses
-    /// traffic shaping — and launch times, which need a qdisc.
+    /// traffic shaping. Opening fails together with [`tx_time`](Config::tx_time), which needs one.
     #[must_use]
     pub fn qdisc_bypass(mut self, on: bool) -> Config {
         self.qdisc_bypass = on;
@@ -289,7 +360,12 @@ impl Config {
         self
     }
 
-    /// Size of the receive buffer for the plain and BPF paths, in octets.
+    /// Size of the kernel's receive buffer, in octets (default 1 MiB, at least 4 096).
+    ///
+    /// Linux: how much can wait on the plain path, in frames larger than a slot on the frame
+    /// ring, and in unread transmit timestamps and reports. The rings' own size is in their
+    /// geometry. Without `CAP_NET_ADMIN` the system caps it at `net.core.rmem_max`. macOS and
+    /// FreeBSD: the BPF device's buffer, 2 MiB at most.
     #[must_use]
     pub fn buffer_size(mut self, octets: usize) -> Config {
         self.buffer_size = octets.max(4096);
@@ -328,9 +404,15 @@ impl Config {
                 format!("{m} is not a multicast address"),
             ));
         }
+        if self.tx_time.is_some() && self.qdisc_bypass {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "tx_time and qdisc_bypass exclude each other: launch times are kept by the queueing discipline that the bypass skips",
+            ));
+        }
         // The kernel counts frames in a `u32` and the mapping is `block_size × block_count`
         // octets: both must fit, on every pointer width.
-        if let RxMode::Ring(r) = self.rx
+        if let RxMode::BlockRing(r) = self.rx
             && (r.block_count == 0
                 || !r.block_size.is_power_of_two()
                 || r.frame_size < 128
@@ -372,12 +454,13 @@ mod tests {
         assert!(Config::new("a-name-that-is-too-long").validate().is_err());
         assert!(Config::new("eth0").join(MacAddr([0, 1, 2, 3, 4, 5])).validate().is_err(), "unicast group");
         assert!(Config::new("eth0").join(MacAddr([1, 0x80, 0xc2, 0, 0, 0xe])).validate().is_ok());
-        let ring = RingConfig { block_size: 1000, ..RingConfig::default() };
-        assert!(Config::new("eth0").rx_mode(RxMode::Ring(ring)).validate().is_err());
-        // Spec 003 SR-008: sizes that overflow are refused before any system call.
-        let huge = RingConfig { block_size: 1 << 31, frame_size: 128, block_count: u32::MAX, retire_ms: 1 };
-        assert!(Config::new("eth0").rx_mode(RxMode::Ring(huge)).validate().is_err());
-        // Spec 016 FR-005: frame ring geometries that cannot work are refused up front.
+        let ring = BlockRingConfig { block_size: 1000, ..BlockRingConfig::default() };
+        assert!(Config::new("eth0").rx_mode(RxMode::BlockRing(ring)).validate().is_err());
+        // Sizes that overflow are refused before any system call.
+        let huge =
+            BlockRingConfig { block_size: 1 << 31, frame_size: 128, block_count: u32::MAX, retire_ms: 1 };
+        assert!(Config::new("eth0").rx_mode(RxMode::BlockRing(huge)).validate().is_err());
+        // Frame ring geometries that cannot work are refused up front.
         let frame = |frame_size, frame_count| {
             Config::new("eth0")
                 .rx_mode(RxMode::FrameRing(FrameRingConfig { frame_size, frame_count }))
@@ -389,12 +472,11 @@ mod tests {
         assert!(frame(1 << 17, 16).is_err(), "too large");
         assert!(frame(2048, 0).is_err(), "no slots");
         assert!(frame(65_536, u32::MAX).is_err(), "overflows");
-        assert_eq!(RxMode::low_latency(), RxMode::FrameRing(FrameRingConfig::default()));
-        let none = RingConfig { block_count: 0, ..RingConfig::default() };
-        assert!(Config::new("eth0").rx_mode(RxMode::Ring(none)).validate().is_err());
+        let none = BlockRingConfig { block_count: 0, ..BlockRingConfig::default() };
+        assert!(Config::new("eth0").rx_mode(RxMode::BlockRing(none)).validate().is_err());
         assert!(Config::new("eth0").ethertypes::<EtherType>([]).program().is_err());
         assert!(Config::new("eth0").ethertypes([EtherType::LLDP]).program().expect("program").is_some());
-        // Spec 015 SC-002: names, numbers and slices give the same program.
+        // Names, numbers and slices give the same program.
         let named =
             Config::new("eth0").ethertypes([EtherType::LLDP, EtherType::PTP]).program().expect("named");
         let numbered = Config::new("eth0").ethertypes([0x88ccu16, 0x88f7]).program().expect("numbered");
@@ -405,5 +487,15 @@ mod tests {
     fn joining_a_group_twice_joins_it_once() {
         let g = MacAddr([1, 0x80, 0xc2, 0, 0, 0xe]);
         assert_eq!(Config::new("eth0").join(g).join(g).multicast, vec![g]);
+    }
+
+    /// Threat model T-19.
+    #[test]
+    fn options_that_defeat_each_other_are_refused_naming_both() {
+        let timed = Config::new("eth0").tx_time(TxTime::default());
+        assert!(timed.validate().is_ok());
+        let e = timed.qdisc_bypass(true).validate().expect_err("nothing would keep the launch time");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(e.to_string().contains("tx_time") && e.to_string().contains("qdisc_bypass"), "{e}");
     }
 }

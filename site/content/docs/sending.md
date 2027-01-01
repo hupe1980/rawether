@@ -1,9 +1,10 @@
 +++
 title = "Sending frames"
-description = "Send raw Ethernet frames with rawether: frame layout and padding, batched transmission with sendmmsg, traffic priority and VLAN PCP with SO_PRIORITY, and bypassing the queueing discipline on Linux."
+description = "Send raw Ethernet frames from Rust: build and pad them without allocating, answer a frame, batch with sendmmsg, set priority and VLAN PCP."
 weight = 60
 
 [extra]
+seo_title = "Send raw Ethernet frames in Rust · rawether"
 group = "Guides"
 +++
 
@@ -63,7 +64,9 @@ sock.send(&frame)?;
 - **At least 14 octets.** A shorter frame is refused with `InvalidInput` before any system call.
 - **Padding.** Neither rawether's `send` nor the kernel pads; most NICs pad in hardware, but not all. `FrameBuilder` pads for you.
 - **The source address is yours to write.** `sock.mac_address()` is the interface's own address. rawether does not overwrite it, so frames may also claim another source (as some redundancy protocols need).
-- **At most the interface MTU plus the header**, or the kernel refuses the frame.
+- **At most the interface MTU plus the header**, or the kernel refuses the frame with `EMSGSIZE`.
+
+When the system refuses a frame, you get its own error: check `raw_os_error()` to tell a full queue (`ENOBUFS`), which is worth a retry, from a lost link (`ENETDOWN`), which is not.
 
 `send` takes `&self`. A received `Packet` borrows the socket mutably, though, so build the reply first and send it after you are done with the packet, as the `echo` example does. A `FrameBuilder` holds no borrow, so this falls out naturally.
 
@@ -74,7 +77,7 @@ let frames: Vec<&[u8]> = replies.iter().map(Vec::as_slice).collect();
 let sent = sock.send_batch(&frames)?;
 ```
 
-On Linux, `send_batch` uses `sendmmsg`, up to 64 frames per system call. On macOS and FreeBSD it writes the frames one by one. It returns how many frames were sent, which is all of them unless an error interrupted the batch. An error on the very first frame is returned as an error; one later in the batch shortens the count.
+On Linux, `send_batch` uses `sendmmsg`, up to 64 frames per system call. On macOS and FreeBSD it writes the frames one by one. It returns how many frames were sent, which is all of them unless an error interrupted the batch. An error on the very first frame is returned as an error; one later in the batch shortens the count, and sending that frame again returns it. Frames that should each leave at their own time go through [`send_batch_at`](@/docs/launch-time.md#3-send-with-a-launch-time).
 
 The `echo` example answers frames in batches and allocates nothing in its loop: it reuses a fixed set of reply buffers.
 
@@ -98,4 +101,4 @@ If you write the VLAN tag into the frame yourself, you set the PCP bits directly
 let sock = rawether::Config::new("eth0").qdisc_bypass(true).open()?;
 ```
 
-`PACKET_QDISC_BYPASS` (Linux) hands frames straight to the driver, skipping the queueing discipline. That is a little faster, but traffic shaping, priorities mapped by a qdisc, and [launch times](@/docs/launch-time.md) no longer apply, because those all live in the qdisc.
+`PACKET_QDISC_BYPASS` (Linux) hands frames straight to the driver, skipping the queueing discipline. That is a little faster, but traffic shaping, priorities mapped by a qdisc, and [launch times](@/docs/launch-time.md) no longer apply, because those all live in the qdisc. Together with `tx_time`, `open` refuses it.

@@ -1,13 +1,12 @@
 +++
 title = "How it works"
-description = "What rawether does when it opens a raw Ethernet socket and receives a frame: the open sequence that keeps unfiltered frames out, the TPACKET_V3 ring shared with the kernel, borrowed packets and the allocation-free steady state."
+description = "What happens when rawether opens a raw Ethernet socket: the filter before bind, the AF_PACKET rings shared with the kernel, borrowed packets, no allocation."
 weight = 20
 
 [extra]
+seo_title = "How AF_PACKET receive rings work · rawether"
 group = "Start"
 +++
-
-Background for using rawether well. You do not need it to get started, but it explains the guarantees the other pages rely on.
 
 ## Layer 2 in one paragraph
 
@@ -19,8 +18,8 @@ On Linux, `Socket::open` follows an order chosen so that no frame slips past the
 
 1. **Create the socket with protocol 0.** An AF_PACKET socket with protocol 0 receives nothing until it is bound.
 2. **Attach the filter.** The EtherType set is compiled to classic BPF and attached with `SO_ATTACH_FILTER`.
-3. **Set up the ring.** `PACKET_VERSION` TPACKET_V3, head-room for VLAN tags, `PACKET_RX_RING`, then `mmap`. If the kernel refuses, `RxMode::Auto` uses the plain path; an explicit `RxMode::Ring` fails. `RxMode::low_latency()` sets up a per-frame (TPACKET_V2) ring instead.
-4. **Bind to the interface.** Only now do frames start arriving, all of them already filtered.
+3. **Set up the ring.** `PACKET_VERSION` (TPACKET_V2 for the frame ring, V3 for the block ring), head-room for VLAN tags, `PACKET_RX_RING`, then `mmap`. If the kernel refuses, `RxMode::Auto` uses the plain path; a ring you named fails.
+4. **Bind to the interface.** Only now do frames start arriving, all of them already filtered. A socket that joins a [group](@/docs/receiving.md#several-sockets-one-interface) is bound behind a filter that rejects everything, joins, and only then gets its own filter, so it never receives a frame another member also gets.
 5. **Join groups and modes.** Multicast membership, all-multicast and promiscuous mode, if requested.
 6. **Socket options.** Timestamping, `SO_PRIORITY`, qdisc bypass, `SO_TXTIME`, non-blocking mode.
 
@@ -28,24 +27,30 @@ Every descriptor is created close-on-exec, so a program you `exec` never inherit
 
 On macOS and FreeBSD, the sequence opens a free `/dev/bpf*` device, sets the buffer size, attaches it to the interface, and installs the filter with `BIOCSETF`, which also discards anything buffered before it.
 
-## The receive ring
+## The receive rings
 
-A TPACKET_V3 ring is a region of memory shared between the kernel and your process, split into **blocks**. The kernel fills a block with frames, packed one after another, then hands it over by setting a status word. rawether reads the block in place and hands it back when every frame in it has been read.
+A ring is a region of memory shared between the kernel and your process. The kernel writes frames into it and hands them over by setting a status word; rawether reads them in place and hands the memory back. There are two kinds.
+
+The **frame ring** (TPACKET_V2, the default) is an array of slots, one per frame. Each is handed over as soon as its frame is in it:
 
 ```text
- block 0          block 1          block 2         …  block 63
-┌──────────────┐┌──────────────┐┌──────────────┐    ┌──────────────┐
-│ frame frame  ││ frame        ││  (kernel is  │    │  (free)      │
-│ frame …      ││              ││   filling)   │    │              │
-└──────────────┘└──────────────┘└──────────────┘    └──────────────┘
-  user owns       user owns       kernel owns         kernel owns
+ slot 0    slot 1    slot 2    slot 3        slot 4095
+┌────────┐┌────────┐┌────────┐┌────────┐    ┌────────┐
+│ frame  ││ frame  ││(kernel ││ (free) │ …  │ (free) │
+│        ││        ││ fills) ││        │    │        │
+└────────┘└────────┘└────────┘└────────┘    └────────┘
+  yours     yours     kernel    kernel        kernel
 ```
 
-A block that is not full is handed over after `retire_ms` (1 ms by default), so light traffic still arrives promptly. Every offset and length the kernel writes is checked against the block before a slice is formed. If a block's metadata does not hold together, rawether skips the block rather than trusting it.
+A frame that does not fit its slot is cut there, and the kernel queues a whole copy in the socket's receive buffer. rawether reads that copy when it reaches the slot, so the frame arrives whole and in order.
+
+The **block ring** (TPACKET_V3, `RxMode::throughput()`) is split into larger blocks. The kernel packs frames into a block, one after another, and hands over the block when it is full, or after `retire_ms` (1 ms by default). That is less work per frame and more delay.
+
+Every offset and length the kernel writes is checked against the slot or block before a slice is formed. If the metadata does not hold together, rawether skips the slot or block rather than trusting it.
 
 ## Borrowed packets
 
-`recv` returns `Packet<'_>`, which borrows the socket mutably. The next `recv` is what returns the block to the kernel, and it cannot be called while a packet is alive:
+`recv` returns `Packet<'_>`, which borrows the socket mutably. The next `recv` is what returns the memory to the kernel, and it cannot be called while a packet is alive:
 
 ```rust
 let first = sock.recv(None)?;
@@ -56,7 +61,7 @@ So a packet can never point into memory the kernel is writing again. If you need
 
 ## No allocation in the steady state
 
-The ring, the plain-path buffer and the control-message buffers are allocated when the socket opens. After that, receiving, filtering, VLAN re-insertion and sending allocate nothing. The test suite checks this with a counting global allocator on both receive paths.
+The ring, the plain-path buffer and the control-message buffers are allocated when the socket opens. After that, receiving, filtering, VLAN re-insertion and sending allocate nothing. The test suite checks this with a counting global allocator on every receive path.
 
 ## Errors
 
@@ -66,8 +71,10 @@ Every fallible call returns `std::io::Result`. The error kinds you can act on ar
 |---|---|
 | `NotFound` | No interface by that name, or no free BPF device |
 | `PermissionDenied` | Missing `CAP_NET_RAW` or `/dev/bpf*` access; the message says which |
-| `InvalidInput` | A configuration or frame that cannot work: a bad name, a unicast "group", an impossible ring geometry, a frame shorter than 14 octets, `send_at` without `tx_time` |
-| `NetworkDown` and others | The link went down or the interface disappeared while you waited; the message names the interface |
+| `InvalidInput` | A configuration or frame that cannot work: a bad name, a unicast "group", an impossible ring geometry, a frame shorter than 14 octets, `send_at` without `tx_time`, `tx_time` together with `qdisc_bypass` |
+| `NetworkDown` and others | The link went down or the interface disappeared while you waited; the message names the interface. Reported once, after the frames that came before |
 | `Unsupported` | A feature the platform lacks, such as launch time on macOS, or any socket on Windows |
+
+A send the system refuses returns the system's own error, so `raw_os_error()` tells `ENOBUFS` (a full queue) from `ENETDOWN` (no link) or `EMSGSIZE` (larger than the MTU).
 
 A configuration is checked before any system call, so a mistake costs nothing and leaves nothing half-open.

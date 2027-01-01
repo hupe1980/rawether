@@ -1,7 +1,7 @@
 //! `drop_capabilities` on a real kernel, as its own single-threaded program (`harness = false`):
 //! under libtest, the harness's own threads would keep their capabilities.
 //!
-//! Spec 003 SR-002 (threat model T-05). Needs the veth pair from `scripts/veth-test.sh` and
+//! Threat model T-05. Needs the veth pair from `scripts/veth-test.sh` and
 //! `CAP_NET_RAW`; otherwise it reports a skip and passes.
 
 #[cfg(target_os = "linux")]

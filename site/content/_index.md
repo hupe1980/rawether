@@ -1,6 +1,6 @@
 +++
 title = "rawether"
-description = "rawether sends and receives raw Ethernet frames from Rust: AF_PACKET with a zero-copy TPACKET_V3 ring, in-kernel BPF filters, hardware timestamps and SO_TXTIME launch times on Linux; BPF devices on macOS and FreeBSD. For PTP, LLDP, TSN, PROFINET and other protocols below IP."
+description = "rawether sends and receives raw Ethernet frames from Rust: zero-copy AF_PACKET rings, BPF filters, hardware timestamps, SO_TXTIME; BPF on macOS and FreeBSD."
 template = "index.html"
 +++
 
