@@ -39,7 +39,7 @@ mod tests {
         assert_eq!(&buf[s..s + l], &expect[..]);
     }
 
-    /// Threat model T-03 (SR-003).
+    /// Threat model T-03.
     ///
     /// Every buffer up to 24 octets, every start and length: re-insertion either succeeds inside
     /// the buffer with the tag in place, or refuses and leaves the buffer untouched — never a

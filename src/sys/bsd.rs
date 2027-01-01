@@ -66,8 +66,10 @@ pub(crate) struct Inner {
     /// The unread part of the last read: `buf[pos..end]`.
     pos: usize,
     end: usize,
-    /// Frames handed out since the socket opened: `Stats::received`.
-    delivered: u64,
+    /// `received` counts the frames handed out, `dropped` what the device counted.
+    stats: Stats,
+    /// The device's drop counter when it was last read: 32 bits wide, it wraps.
+    last_drops: u32,
     /// The multicast groups this socket joined, left again on drop.
     _membership: Option<Membership>,
 }
@@ -84,6 +86,12 @@ impl Inner {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "launch-time transmission (SO_TXTIME) is Linux-only",
+            ));
+        }
+        if cfg.fanout.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "fanout groups are Linux-only: BPF devices do not share frames",
             ));
         }
         let index = interface_index(&cfg.interface)?;
@@ -150,7 +158,8 @@ impl Inner {
             buf: vec![0u8; blen as usize],
             pos: 0,
             end: 0,
-            delivered: 0,
+            stats: Stats::default(),
+            last_drops: 0,
             _membership: membership,
         })
     }
@@ -197,7 +206,7 @@ impl Inner {
         let deadline = deadline(timeout);
         loop {
             if let Some(r) = bpf_record::next(&self.buf[..self.end], &mut self.pos, Layout::native()) {
-                self.delivered += 1;
+                self.stats.received += 1;
                 let timestamp = (self.timestamping != Timestamping::Off).then(|| Timestamp {
                     secs: r.secs,
                     nanos: (r.usecs.clamp(0, 999_999) as u32) * 1000,
@@ -234,7 +243,7 @@ impl Inner {
         // SAFETY: writes `frame.len()` octets from a live slice.
         let n = unsafe { libc::write(self.fd.as_raw_fd(), frame.as_ptr().cast(), frame.len()) };
         if n < 0 {
-            return Err(last_error("write to BPF"));
+            return Err(io::Error::last_os_error());
         }
         if n as usize != frame.len() {
             return Err(io::Error::new(
@@ -249,7 +258,11 @@ impl Inner {
         Err(io::Error::new(io::ErrorKind::InvalidInput, "send_at needs Config::tx_time, which is Linux-only"))
     }
 
-    pub(crate) fn send_batch(&mut self, frames: &[&[u8]]) -> io::Result<usize> {
+    pub(crate) fn send_batch_at(&self, _: &[(&[u8], u64)]) -> io::Result<usize> {
+        self.send_at(&[], 0).map(|()| 0)
+    }
+
+    pub(crate) fn send_batch(&self, frames: &[&[u8]]) -> io::Result<usize> {
         for (k, f) in frames.iter().enumerate() {
             if let Err(e) = self.send(f) {
                 return if k > 0 { Ok(k) } else { Err(e) };
@@ -266,7 +279,9 @@ impl Inner {
         }
         // `bs_recv` counts frames before the filter runs, so `received` is what rawether read;
         // `bs_drop` counts frames that passed the filter and found the buffer full.
-        Ok(Stats { received: self.delivered, dropped: u64::from(st.drop) })
+        self.stats.dropped += u64::from(st.drop.wrapping_sub(self.last_drops));
+        self.last_drops = st.drop;
+        Ok(self.stats)
     }
 
     pub(crate) fn tx_errors(&mut self) -> io::Result<TxErrors> {
@@ -492,7 +507,7 @@ pub(crate) fn drop_capabilities() -> io::Result<()> {
 mod tests {
     use super::*;
 
-    /// Spec 007 SR-006: transmit timestamps are refused, naming them; capabilities are known.
+    /// Transmit timestamps and groups are refused, naming them; capabilities are known.
     #[test]
     #[cfg_attr(miri, ignore)] // system calls
     fn transmit_timestamps_are_unsupported_and_capabilities_are_reported() {
@@ -500,6 +515,10 @@ mod tests {
             .expect_err("no tx stamps");
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
         assert!(e.to_string().contains("transmit timestamps"), "{e}");
+        let group = crate::Fanout::new(1, crate::FanoutMode::Cpu);
+        let e = Inner::open(&Config::new("lo0").fanout(group), None).expect_err("no groups");
+        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        assert!(e.to_string().contains("fanout"), "{e}");
         let info = timestamp_info("lo0").expect("lo0 exists");
         assert!(info.software_rx && !info.software_tx && info.phc_index.is_none());
         assert_eq!(timestamp_info("no-such-if0").expect_err("missing").kind(), io::ErrorKind::NotFound);

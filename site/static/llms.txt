@@ -1,0 +1,50 @@
+# rawether
+
+> rawether is a Rust crate for raw layer-2 Ethernet I/O: it sends and receives whole Ethernet frames on a named interface. Linux uses AF_PACKET (zero-copy receive rings, BPF filters, hardware timestamps, SO_TXTIME launch times, fanout); macOS and FreeBSD use BPF devices. For PTP, LLDP, TSN, PROFINET, EtherCAT, IEC 61850 and other protocols below IP.
+
+Install: `cargo add rawether`. Rust 1.88 or later; the only dependency is `libc`. Pre-1.0. MIT or Apache-2.0.
+
+Key facts:
+
+- Receive: `let mut sock = rawether::Config::new("eth0").ethertypes([rawether::EtherType::LLDP]).open()?;`, then `sock.recv(None)?` returns a `Packet`; `p.frame()` reads its Ethernet header.
+- Send: `FrameBuilder::new(dst, sock.mac_address(), ethertype).write(&mut buf, payload)`, then `sock.send(&buf)?`.
+- Linux needs `CAP_NET_RAW` on the binary (`setcap cap_net_raw+ep`), not root. Call `rawether::drop_capabilities()` after opening the sockets and before spawning threads.
+- macOS and FreeBSD need read and write access to `/dev/bpf*`.
+- The default ring hands over each frame as it arrives; `RxMode::throughput()` is for the highest frame rates.
+- Launch times need a qdisc: `etf` with `Clock::Tai`, or `fq` with `Clock::Monotonic`.
+- It does not parse protocols after the EtherType, does not read or write pcap files, and does not support Windows.
+
+## Start
+
+- [Getting started](https://hupe1980.github.io/rawether/docs/getting-started/): Install rawether, open a raw Ethernet socket without running as root, and receive and send your first frames from Rust on Linux, macOS or FreeBSD.
+- [How it works](https://hupe1980.github.io/rawether/docs/how-it-works/): What happens when rawether opens a raw Ethernet socket: the filter before bind, the AF_PACKET rings shared with the kernel, borrowed packets, no allocation.
+
+## Guides
+
+- [Filtering frames](https://hupe1980.github.io/rawether/docs/filtering/): Filter raw Ethernet frames in the kernel from Rust: by EtherType through VLAN tags, by multicast group, or with your own classic-BPF program.
+- [Receiving frames](https://hupe1980.github.io/rawether/docs/receiving/): Receive raw Ethernet frames in Rust: zero-copy AF_PACKET rings and their size, blocking and polled receive, VLAN tags, fanout over threads and drop counts.
+- [Timestamps](https://hupe1980.github.io/rawether/docs/timestamps/): Hardware and software timestamps for received and sent Ethernet frames in Rust (SO_TIMESTAMPING), matched by id, safe next to ptp4l.
+- [Sending frames](https://hupe1980.github.io/rawether/docs/sending/): Send raw Ethernet frames from Rust: build and pad them without allocating, answer a frame, batch with sendmmsg, set priority and VLAN PCP.
+- [Launch-time transmission (TSN)](https://hupe1980.github.io/rawether/docs/launch-time/): Send Ethernet frames at a set time from Rust on Linux: SO_TXTIME with the etf, taprio and fq qdiscs, one launch time per frame, missed deadlines counted.
+- [Event loops and async](https://hupe1980.github.io/rawether/docs/event-loops/): Drive a raw Ethernet socket from tokio, mio, epoll or poll in Rust: non-blocking receive through AsFd, with no async dependency in the crate.
+
+## Platforms
+
+- [Linux](https://hupe1980.github.io/rawether/docs/linux/): rawether on Linux: which kernel version and capability each AF_PACKET feature needs, the socket options it uses, containers, locked memory and GRO.
+- [macOS and FreeBSD](https://hupe1980.github.io/rawether/docs/macos-freebsd/): rawether on macOS and FreeBSD: access to /dev/bpf without root, in-kernel filters, software timestamps, and what differs from Linux.
+
+## Security
+
+- [Threat model](https://hupe1980.github.io/rawether/docs/threat-model/): What rawether defends against: hostile frames, the ring shared with the kernel, a kept CAP_NET_RAW privilege and silent drops. What it trusts and leaves out.
+- [Testing](https://hupe1980.github.io/rawether/docs/testing/): How rawether is tested: real kernels over virtual Ethernet pairs, BPF compared with the kernel's, Miri, fuzzing and CI on Linux, macOS, FreeBSD and Windows.
+
+## Help
+
+- [Performance](https://hupe1980.github.io/rawether/docs/performance/): Receive rate and latency of rawether's AF_PACKET rings against libpcap (pcap crate) and pnet_datalink, with the method and the command to reproduce it.
+- [FAQ](https://hupe1980.github.io/rawether/docs/faq/): Answers about raw Ethernet in Rust: rawether compared with pnet and pcap, running without root, lowest latency, tokio, VLAN tags, PTP and lost frames.
+
+## Reference
+
+- [API reference](https://docs.rs/rawether): every type and method.
+- [Source and examples](https://github.com/hupe1980/rawether): examples `sniff`, `lldp`, `echo`, `txstamp`.
+- [Changelog](https://github.com/hupe1980/rawether/blob/main/CHANGELOG.md): what changed in each version, with an upgrade table.

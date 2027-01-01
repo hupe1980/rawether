@@ -1,11 +1,13 @@
-//! Operating-system backends. Every `unsafe` block of the crate lives below this module.
+//! Operating-system backends. They are the only modules in which unsafe code is allowed.
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)] // system calls, and memory shared with the kernel
 mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{Inner, clock_now, drop_capabilities, timestamp_info};
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[allow(unsafe_code)] // system calls
 mod bsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub(crate) use bsd::{Inner, clock_now, drop_capabilities, timestamp_info};
@@ -34,6 +36,7 @@ pub(crate) fn poll_ms(remaining: Option<std::time::Duration>) -> i32 {
 
 /// Shared helpers for the Unix backends.
 #[cfg(unix)]
+#[allow(unsafe_code)] // system calls
 pub(crate) mod unix {
     use std::ffi::CString;
     use std::io;
@@ -155,7 +158,7 @@ mod tests {
 
     use super::*;
 
-    /// Spec 003 SR-008: no timeout overflows; a short one is not cut to zero.
+    /// No timeout overflows; a short one is not cut to zero.
     #[test]
     fn waits_never_overflow_and_round_up() {
         assert!(deadline(Some(Duration::MAX)).is_none(), "Duration::MAX means forever");

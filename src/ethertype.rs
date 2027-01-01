@@ -154,7 +154,7 @@ mod tests {
     use super::*;
     use crate::TagKind;
 
-    /// Spec 015 SR-001: every name has its registry value (research.md), values are unique, and
+    /// Every name has its IEEE registry value, values are unique, and
     /// the VLAN tag identifiers agree with `TagKind`.
     #[test]
     fn every_name_has_its_registry_value() {
@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(EtherType::QINQ.0, TagKind::Service.tpid());
     }
 
-    /// Spec 015 SR-002: lengths are lengths, printed as numbers.
+    /// Lengths are lengths, printed as numbers.
     #[test]
     fn lengths_and_unnamed_values_print_as_numbers() {
         for v in [0x0000, 0x0050, 0x05ff] {

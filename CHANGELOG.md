@@ -6,6 +6,57 @@ All notable changes to rawether are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+Lower latency by default, several sockets per interface, and errors that were silent are reported.
+
+### Upgrading from 0.2
+
+| 0.2 | 0.3 |
+|---|---|
+| `RxMode::Auto`: the block ring | the frame ring; ask for the block ring with `RxMode::throughput()` |
+| `RxMode::low_latency()` | nothing: it is the default |
+| `RxMode::Ring(RingConfig { .. })` | `RxMode::BlockRing(BlockRingConfig { .. })` |
+| `RxPath::Ring` | `RxPath::BlockRing` |
+| `Config::buffer_size`: rawether's read buffer on the plain path | the kernel's receive buffer, on every Linux path |
+| a send error with a message, its code lost | the system's own error: `raw_os_error()` is set |
+| `tx_time` with `qdisc_bypass` opened, and launch times were ignored | `open` fails with `InvalidInput` |
+| `Socket` was `Sync` on macOS and FreeBSD | `Send`, not `Sync`, on every platform |
+
+### Added
+
+- `Config::fanout` with `Fanout` and `FanoutMode`: several sockets share an interface's frames
+  (`PACKET_FANOUT`), by flow, in turn, by CPU or by NIC queue, optionally rolling over from a full
+  socket. A socket is closed until it has joined, so no frame is delivered twice. Linux; `open`
+  fails elsewhere.
+- `Socket::send_batch_at`: a batch in which every frame has its own launch time.
+- `RxMode::throughput()`: the block ring with its default geometry.
+- Each GitHub release carries a software bill of materials (CycloneDX).
+
+### Changed
+
+- The default receive path on Linux is the per-frame ring: a lone frame no longer waits up to a
+  millisecond for its block. The ring takes 8 MiB per socket; the block ring took 4 MiB.
+- A frame larger than a slot of the frame ring is delivered whole, through a copy the kernel
+  queues; if the receive buffer has no room for it, the frame is cut and marked truncated.
+- `Socket::send_batch` takes `&self`.
+- `bpf::Program::new` refuses everything the Linux kernel refuses, and names the instruction:
+  unknown instructions, division by a constant zero, constant shifts of 32 or more, reads of
+  scratch memory that no path wrote.
+
+### Fixed
+
+- A socket that only polls (`try_recv`, or non-blocking mode) never learned that its link was
+  down or its interface gone on either ring: it reported "nothing waiting" for ever.
+- Hardware timestamps on cards that stamp PTP frames but not every frame: rawether asked only for
+  every frame, was refused, and delivered software stamps, for transmitted frames as well.
+- `bpf::Program::run` shifts by a register value of 32 or more as the kernel does, and indexed
+  loads wrap as the kernel's do.
+- The drop counter on macOS and FreeBSD went backwards when the kernel's counter wrapped.
+- Windows builds no longer depend on `libc`.
+- The documentation on launch times: without a qdisc for them frames leave at once, `etf` takes only
+  TAI, and `fq` only the monotonic clock before Linux 7.2.
+
 ## [0.2.0] - 2026-11-09
 
 ### Added
@@ -81,6 +132,7 @@ First release. (0.0.1 reserved the name and contains no code.)
 - A receive returns the socket's error when the link goes down or the interface disappears,
   instead of spinning.
 
-[Unreleased]: https://github.com/hupe1980/rawether/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/hupe1980/rawether/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hupe1980/rawether/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/hupe1980/rawether/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/hupe1980/rawether/releases/tag/v0.1.0

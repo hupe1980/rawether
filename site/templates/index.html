@@ -15,7 +15,7 @@
       "runtimePlatform": ["Linux", "macOS", "FreeBSD"],
       "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
       "author": { "@type": "Person", "name": {{ config.extra.author | json_encode() | safe }}, "url": "https://github.com/hupe1980" },
-      "keywords": "raw socket, Ethernet, layer 2, AF_PACKET, TPACKET_V3, BPF, packet capture, PTP, LLDP, TSN, SO_TXTIME, hardware timestamps, Rust",
+      "keywords": "raw socket, Ethernet, layer 2, AF_PACKET, TPACKET, fanout, BPF, packet capture, PTP, LLDP, TSN, SO_TXTIME, hardware timestamps, Rust",
       "sameAs": [{{ config.extra.crate | json_encode() | safe }}, {{ config.extra.docs_rs | json_encode() | safe }}] }
   ]
 }
@@ -25,9 +25,9 @@
 <section class="hero" aria-labelledby="hero-title">
   <div class="wrap hero-grid">
     <div>
-      <p class="eyebrow">Rust crate · Linux, macOS, FreeBSD · pre-1.0</p>
+      <p class="eyebrow">Rust crate · Linux, macOS, FreeBSD</p>
       <h1 id="hero-title">Raw Ethernet frames in Rust, filtered and timestamped by the kernel.</h1>
-      <p class="lead">rawether sends and receives whole layer-2 frames on a named interface. On Linux it uses AF_PACKET with a zero-copy TPACKET_V3 ring, in-kernel BPF filters, hardware timestamps and <code>SO_TXTIME</code> launch times. On macOS and FreeBSD it uses BPF devices. One small, safe API, and one dependency: <code>libc</code>.</p>
+      <p class="lead">rawether sends and receives whole layer-2 frames on a named interface. On Linux it uses AF_PACKET with zero-copy receive rings, in-kernel BPF filters, hardware timestamps and <code>SO_TXTIME</code> launch times. On macOS and FreeBSD it uses BPF devices. One small, safe API, and one dependency: <code>libc</code>.</p>
       <div class="install" aria-label="Install">
         <pre><code>cargo add rawether</code></pre>
       </div>
@@ -67,7 +67,7 @@
     <ol class="pipeline">
       <li><span class="step">1</span><strong>Wire and NIC</strong><small>The NIC stamps the frame on its own clock, if it has hardware timestamping.</small></li>
       <li><span class="step">2</span><strong>Classic BPF filter</strong><small>Your EtherTypes, tagged or not, are checked in the kernel. Anything else is discarded there.</small></li>
-      <li><span class="step">3</span><strong>TPACKET_V3 ring</strong><small>The frame is written into memory shared with your process, with the VLAN tag the driver stripped put back.</small></li>
+      <li><span class="step">3</span><strong>Receive ring</strong><small>The frame is written into memory shared with your process, with the VLAN tag the driver stripped put back.</small></li>
       <li><span class="step">4</span><strong><code>Packet&lt;'_&gt;</code></strong><small>A borrowed view into the ring with its lengths and timestamp. The compiler ends the borrow before the memory goes back to the kernel.</small></li>
     </ol>
     <p class="muted small">On Linux, as shown. When the kernel refuses the ring, the default mode uses <code>recvmsg</code> and says which path it is on. On macOS and FreeBSD the filter runs on the BPF device and frames arrive in a read buffer. See <a href="{{ get_url(path='@/docs/how-it-works.md') }}">How it works</a>.</p>
@@ -86,7 +86,7 @@
       </article>
       <article class="card">
         <h3>Zero-copy receive</h3>
-        <p>A TPACKET_V3 ring hands out frames borrowed from shared memory. The borrow ends at the next receive, enforced by the compiler, and the steady-state loop makes no allocations.</p>
+        <p>A ring shared with the kernel hands over each frame as it arrives, borrowed in place. The borrow ends at the next receive, enforced by the compiler, and the steady-state loop makes no allocations.</p>
         <a href="{{ get_url(path='@/docs/receiving.md') }}">Receiving frames</a>
       </article>
       <article class="card">
@@ -106,7 +106,7 @@
       </article>
       <article class="card">
         <h3>Batched and timed send</h3>
-        <p><code>sendmmsg</code> sends up to 64 frames per system call. <code>SO_TXTIME</code> launch times feed <code>etf</code> and <code>taprio</code>, and missed deadlines are counted, not lost silently.</p>
+        <p><code>sendmmsg</code> sends up to 64 frames per system call. <code>SO_TXTIME</code> launch times, one per frame, feed <code>etf</code>, <code>taprio</code> and <code>fq</code>. Frames <code>etf</code> drops are counted.</p>
         <a href="{{ get_url(path='@/docs/launch-time.md') }}">Launch-time transmission</a>
       </article>
       <article class="card">
@@ -126,7 +126,12 @@
       </article>
       <article class="card">
         <h3>Tested on a real kernel</h3>
-        <p>Kernel behaviour is checked in CI on Linux, macOS and FreeBSD, from drops under load to links going down; the parsers run under Miri and a fuzzer. The block ring receives 2.8 M frames/s over veth, 1.8× libpcap; the frame ring answers in 15 µs.</p>
+        <p>CI checks kernel behaviour on Linux, macOS and FreeBSD, from drops under load to links going down. The parsers run under Miri and a fuzzer.</p>
+        <a href="{{ get_url(path='@/docs/testing.md') }}">Testing</a>
+      </article>
+      <article class="card">
+        <h3>Fast by default, faster in blocks</h3>
+        <p>Over a virtual pair, a frame reaches you in tens of microseconds, as with libpcap. The block ring receives 2.7 M frames/s, 1.9× libpcap, and <code>fanout</code> spreads an interface over several threads.</p>
         <a href="{{ get_url(path='@/docs/performance.md') }}">Performance</a>
       </article>
     </div>
@@ -136,24 +141,27 @@
 <section aria-labelledby="matrix-title">
   <div class="wrap">
     <h2 id="matrix-title" class="section-title">Platforms</h2>
-    <p class="section-lead">The same API on every Unix rawether supports. A request a platform cannot honour, such as a launch time on macOS, is refused with an error instead of being quietly dropped.</p>
+    <p class="section-lead">The same API on Linux, macOS and FreeBSD. Launch times, fanout and transmit timestamps are Linux features: elsewhere, asking for one fails with an error.</p>
     <div class="table-wrap">
       <table class="matrix">
         <caption class="visually-hidden">What rawether uses on each platform</caption>
         <thead><tr><th scope="col">Feature</th><th scope="col">Linux (AF_PACKET)</th><th scope="col">macOS, FreeBSD (BPF)</th></tr></thead>
         <tbody>
           <tr><th scope="row">EtherType and custom BPF filters</th><td>In the kernel</td><td>In the kernel</td></tr>
-          <tr><th scope="row">Receive</th><td>TPACKET_V3 ring, <code>recvmsg</code> fallback</td><td>BPF read buffer</td></tr>
-          <tr><th scope="row">Timestamps</th><td>Hardware or software, labelled</td><td>Software</td></tr>
+          <tr><th scope="row">Receive</th><td>Frame ring or block ring, <code>recvmsg</code> fallback</td><td>BPF read buffer</td></tr>
+          <tr><th scope="row">Sockets sharing an interface (fanout)</th><td><code>PACKET_FANOUT</code></td><td>—</td></tr>
+          <tr><th scope="row">Receive timestamps</th><td>Hardware or software, labelled</td><td>Software</td></tr>
+          <tr><th scope="row">Transmit timestamps</th><td>Hardware or software, by frame</td><td>—</td></tr>
           <tr><th scope="row">Multicast, promiscuous</th><td>Membership, all-multicast, promiscuous</td><td>Membership, promiscuous (covers all-multicast)</td></tr>
           <tr><th scope="row">Batched send</th><td><code>sendmmsg</code></td><td>One write per frame</td></tr>
-          <tr><th scope="row">Launch time, priority, qdisc bypass</th><td><code>SO_TXTIME</code>, <code>SO_PRIORITY</code>, <code>PACKET_QDISC_BYPASS</code></td><td>Launch time refused; the others ignored</td></tr>
+          <tr><th scope="row">Launch time</th><td><code>SO_TXTIME</code></td><td>—</td></tr>
+          <tr><th scope="row">Priority, qdisc bypass</th><td><code>SO_PRIORITY</code>, <code>PACKET_QDISC_BYPASS</code></td><td>Ignored</td></tr>
           <tr><th scope="row">Drop counters</th><td><code>PACKET_STATISTICS</code></td><td><code>BIOCGSTATS</code>, frames read</td></tr>
           <tr><th scope="row">Privilege</th><td><code>CAP_NET_RAW</code>, dropped after opening</td><td>Read/write access to <code>/dev/bpf*</code></td></tr>
         </tbody>
       </table>
     </div>
-    <p class="muted small">Linux 3.2 or later for the ring and 4.19 or later for <code>SO_TXTIME</code>. Rust 1.88 or later. Other platforms compile, and <code>Socket::open</code> returns <code>ErrorKind::Unsupported</code>. Details: <a href="{{ get_url(path='@/docs/linux.md') }}">Linux</a>, <a href="{{ get_url(path='@/docs/macos-freebsd.md') }}">macOS and FreeBSD</a>.</p>
+    <p class="muted small">Tested on Linux 5.4 to 7.3, macOS 15 and 26, and FreeBSD 14. Rust 1.88 or later. Other platforms compile, and <code>Socket::open</code> returns <code>ErrorKind::Unsupported</code>. Details: <a href="{{ get_url(path='@/docs/linux.md') }}">Linux</a>, <a href="{{ get_url(path='@/docs/macos-freebsd.md') }}">macOS and FreeBSD</a>.</p>
   </div>
 </section>
 
@@ -172,7 +180,6 @@
         <li><a href="{{ config.extra.docs_rs }}" rel="noopener">docs.rs</a><span>API reference</span></li>
         <li><a href="{{ config.extra.crate }}" rel="noopener">crates.io</a><span>The crate</span></li>
         <li><a href="{{ config.extra.repo }}" rel="noopener">GitHub</a><span>Source, issues, examples</span></li>
-        <li><a href="{{ config.extra.repo }}/tree/main/specs" rel="noopener">Design records</a><span>The spec, threat model and verification of each change</span></li>
         <li><a href="{{ config.extra.security }}" rel="noopener">Security policy</a><span>Report a vulnerability privately</span></li>
       </ul>
     </div>

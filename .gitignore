@@ -26,11 +26,14 @@ rustc-ice-*.txt
 # macOS
 .DS_Store
 
-# Private design notes and agent configuration. The design records (specs/, .specify/) are
-# public; they never point here.
+# Local planning, not published: design notes, Spec Kit feature records and
+# their machinery, and agent configuration. The published tree never cites a
+# path its reader does not have; `just planning-paths` fails on one that does.
 /concepts/
+/specs/
+/.specify/
 /.claude/
 /CLAUDE.md
-# Generated: the Spec Kit extension cache and threat-model generator inputs.
-/.specify/extensions/.cache/
-/specs/**/security/incoming-*
+
+# Bug reports and feature requests for external projects, drafted locally (dropped once resolved).
+/FEEDBACK_*.md

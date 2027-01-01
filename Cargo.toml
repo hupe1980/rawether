@@ -1,11 +1,11 @@
 [package]
 name = "rawether"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 authors = ["hupe1980"]
-description = "Raw layer-2 Ethernet I/O: AF_PACKET with zero-copy rings, hardware receive and transmit timestamps, SO_TXTIME and classic BPF on Linux; BPF devices on macOS and FreeBSD."
+description = "Raw Ethernet (layer 2) sockets: zero-copy AF_PACKET rings, hardware timestamps, launch times (SO_TXTIME), fanout and BPF filters on Linux; BPF devices on macOS and FreeBSD."
 repository = "https://github.com/hupe1980/rawether"
 documentation = "https://docs.rs/rawether"
 homepage = "https://hupe1980.github.io/rawether/"
@@ -13,7 +13,6 @@ readme = "README.md"
 keywords = ["ethernet", "af-packet", "raw-socket", "bpf", "tsn"]
 categories = ["network-programming", "os::linux-apis", "os::macos-apis", "os::freebsd-apis"]
 # The crate is the library, its examples and tests, and the documents a reader of docs.rs needs.
-# The design records and the tooling stay in the repository.
 include = ["/src/**", "/examples/**", "/tests/**", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/THREAT_MODEL.md", "/SECURITY.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
 
 [[test]]
@@ -21,12 +20,11 @@ include = ["/src/**", "/examples/**", "/tests/**", "/Cargo.toml", "/README.md", 
 name = "drop_capabilities"
 harness = false
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
-unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
 unused_qualifications = "warn"
 

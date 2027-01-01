@@ -3,7 +3,6 @@
 //!
 //! Skips unless `RAWETHER_TEST_IFACE` and `RAWETHER_TEST_PEER` name the two ends of a pair;
 //! `RAWETHER_REQUIRE_PAIR` turns the skip into a failure (CI). `scripts/bpf-test.sh` sets it up.
-//! Spec 004.
 
 #![cfg(any(target_os = "macos", target_os = "freebsd"))]
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -16,7 +15,7 @@ use rawether::{Config, EtherType, Filter, FrameBuilder, MacAddr, Socket, TagKind
 const TYPE_A: EtherType = EtherType::LOCAL_EXPERIMENTAL_1;
 const TYPE_B: EtherType = EtherType::LOCAL_EXPERIMENTAL_2;
 
-/// Spec 004 SR-001: in CI a missing pair is a failure, not a skip.
+/// In CI a missing pair is a failure, not a skip.
 fn pair() -> Option<(String, String)> {
     let p = std::env::var("RAWETHER_TEST_IFACE").ok().zip(std::env::var("RAWETHER_TEST_PEER").ok());
     assert!(
@@ -85,7 +84,7 @@ fn a_socket_does_not_see_its_own_frames() {
 fn a_thousand_frames_are_received_or_counted_as_dropped() {
     let Some((iface, peer)) = pair() else { return };
     let mut r = open(&peer, &[TYPE_A]);
-    let mut t = open(&iface, &[EtherType(0xffff)]);
+    let t = open(&iface, &[EtherType(0xffff)]);
     let frames: Vec<Vec<u8>> = (0..1000).map(|k| frame(t.mac_address(), TYPE_A, None, k)).collect();
     let refs: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
     // Sent and drained in batches so the device buffer is read as it fills.
@@ -131,7 +130,7 @@ fn a_receive_times_out() {
     assert!(took >= Duration::from_millis(95) && took < Duration::from_secs(1), "{took:?}");
 }
 
-/// Spec 004 US2 (Q-15): whether a user with `/dev/bpf*` access but not root can join a
+/// Whether a user with `/dev/bpf*` access but not root can join a
 /// multicast group. Either outcome is recorded; a failure must name what was refused.
 #[test]
 fn joining_a_multicast_group_works_or_says_why() {

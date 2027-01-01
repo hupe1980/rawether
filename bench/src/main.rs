@@ -1,4 +1,4 @@
-//! Receive throughput and latency over a veth pair, for rawether's ring and plain paths,
+//! Receive throughput and latency over a veth pair, for rawether's three paths,
 //! `pcap` and `pnet_datalink`, with the same rawether sender and traffic for each.
 //!
 //! Usage: `rawether-bench <sender-iface> <receiver-iface>` (needs CAP_NET_RAW).
@@ -16,8 +16,8 @@ const PACE: Duration = Duration::from_micros(200);
 
 #[derive(Clone, Copy, Debug)]
 enum Receiver {
-    RawetherRing,
-    RawetherFrameRing,
+    RawetherBlock,
+    RawetherFrame,
     RawetherPlain,
     Pcap,
     Pnet,
@@ -26,8 +26,8 @@ enum Receiver {
 impl Receiver {
     fn name(self) -> &'static str {
         match self {
-            Receiver::RawetherRing => "rawether, block ring (default)",
-            Receiver::RawetherFrameRing => "rawether, frame ring (`RxMode::low_latency()`)",
+            Receiver::RawetherBlock => "rawether, block ring (`RxMode::throughput()`)",
+            Receiver::RawetherFrame => "rawether, frame ring (default)",
             Receiver::RawetherPlain => "rawether, plain (`recvmsg`)",
             Receiver::Pcap => "pcap 2 (libpcap, immediate mode)",
             Receiver::Pnet => "pnet_datalink 0.35",
@@ -71,10 +71,10 @@ fn receive(kind: Receiver, iface: &str, ready: &Barrier, stop: &AtomicBool, mut 
     };
     let done = |last: Instant, ended: bool| ended || (stop.load(Ordering::Acquire) && last.elapsed() > idle);
     match kind {
-        Receiver::RawetherRing | Receiver::RawetherFrameRing | Receiver::RawetherPlain => {
+        Receiver::RawetherBlock | Receiver::RawetherFrame | Receiver::RawetherPlain => {
             let mode = match kind {
-                Receiver::RawetherRing => RxMode::Auto,
-                Receiver::RawetherFrameRing => RxMode::low_latency(),
+                Receiver::RawetherBlock => RxMode::throughput(),
+                Receiver::RawetherFrame => RxMode::Auto,
                 _ => RxMode::Plain,
             };
             let mut s = Config::new(iface).ethertypes([TYPE]).rx_mode(mode).open().expect("rawether");
@@ -154,7 +154,7 @@ fn throughput(kind: Receiver, tx_if: &str, rx_if: &str) -> Throughput {
         });
         (n, first.map_or(Duration::ZERO, |f| last - f))
     });
-    let mut tx = Config::new(tx_if).ethertypes([EtherType(0xffff)]).rx_mode(RxMode::Plain).open().expect("sender");
+    let tx = Config::new(tx_if).ethertypes([EtherType(0xffff)]).rx_mode(RxMode::Plain).open().expect("sender");
     let mut frames = vec![Vec::new(); 64];
     for f in &mut frames {
         FrameBuilder::new(MacAddr::BROADCAST, tx.mac_address(), TYPE).write(f, &[0; 8]);
@@ -221,7 +221,7 @@ fn main() {
         std::process::exit(2);
     };
     let kinds =
-        [Receiver::RawetherRing, Receiver::RawetherFrameRing, Receiver::RawetherPlain, Receiver::Pcap, Receiver::Pnet];
+        [Receiver::RawetherFrame, Receiver::RawetherBlock, Receiver::RawetherPlain, Receiver::Pcap, Receiver::Pnet];
     println!("| Receiver | Frames/s received | Received of {FLOOD} | Latency p50 | p99 | max |");
     println!("|---|---|---|---|---|---|");
     let mut failed = false;

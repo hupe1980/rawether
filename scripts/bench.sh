@@ -22,5 +22,6 @@ trap 'run "$mode" ip link del rwbench0 2>/dev/null || true' EXIT
 
 (cd bench && cargo build --release -q)
 bin="${CARGO_TARGET_DIR:-bench/target}/release/rawether-bench"
-echo "<!-- $(date -u +%Y-%m-%d) · Linux $(uname -r) · $(nproc) CPUs · $(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2 | xargs || uname -m) · rustc $(rustc -V | cut -d' ' -f2) -->"
+cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs) || cpu=$(uname -m)
+echo "<!-- $(date -u +%Y-%m-%d) · Linux $(uname -r) · $(nproc) CPUs · $cpu · rustc $(rustc -V | cut -d' ' -f2) -->"
 run "$mode" "$bin" rwbench0 rwbench1

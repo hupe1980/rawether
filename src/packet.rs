@@ -83,7 +83,7 @@ pub struct Timestamp {
 }
 
 impl Timestamp {
-    /// Nanoseconds since the clock's epoch, saturating.
+    /// Nanoseconds since the clock's epoch.
     pub fn as_nanos(&self) -> i128 {
         i128::from(self.secs) * 1_000_000_000 + i128::from(self.nanos)
     }
@@ -105,11 +105,12 @@ impl<'a> Packet<'a> {
     }
 
     /// The frame's length on the wire. Larger than `data().len()` when the frame was truncated.
+    /// TCP segments that receive offload merged count as the one large frame the kernel made.
     pub fn original_len(&self) -> usize {
         self.original_len
     }
 
-    /// Whether the captured octets are the whole frame.
+    /// Whether `data()` is shorter than the frame was on the wire.
     pub fn is_truncated(&self) -> bool {
         self.data.len() < self.original_len
     }
@@ -226,13 +227,13 @@ impl TimestampInfo {
 /// How frames reach user space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RxPath {
-    /// A TPACKET_V3 block ring shared with the kernel (Linux).
-    Ring,
-    /// A TPACKET_V2 per-frame ring shared with the kernel (Linux).
+    /// A TPACKET_V2 frame ring shared with the kernel (Linux): each frame as it arrives.
     FrameRing,
+    /// A TPACKET_V3 block ring shared with the kernel (Linux): frames in blocks.
+    BlockRing,
     /// One `recvmsg` per frame (Linux).
     Plain,
-    /// A BPF device read buffer (macOS and the BSDs).
+    /// A BPF device's read buffer (macOS and FreeBSD).
     Bpf,
 }
 
@@ -255,7 +256,7 @@ mod tests {
         }
     }
 
-    /// Spec 007: capability bits and the PHC index are read as ethtool reports them.
+    /// Capability bits and the PHC index are read as ethtool reports them.
     #[test]
     fn timestamp_capabilities_follow_the_ethtool_bits() {
         // veth: SOFTWARE | RX_SOFTWARE | TX_SOFTWARE, no PHC.

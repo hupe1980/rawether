@@ -1,9 +1,10 @@
 +++
 title = "Filtering frames"
-description = "Choose which Ethernet frames reach a rawether socket: EtherType filters that see through 802.1Q and 802.1ad VLAN tags, multicast groups, promiscuous mode, your own classic-BPF programs and how to test them without a kernel."
+description = "Filter raw Ethernet frames in the kernel from Rust: by EtherType through VLAN tags, by multicast group, or with your own classic-BPF program."
 weight = 30
 
 [extra]
+seo_title = "Filter Ethernet frames by EtherType with BPF in Rust · rawether"
 group = "Guides"
 +++
 
@@ -18,7 +19,7 @@ use rawether::EtherType;
 let sock = rawether::Config::new("eth0").ethertypes([EtherType::PTP, EtherType::LLDP]).open()?;
 ```
 
-`ethertypes` compiles to a classic-BPF program that checks the EtherType at offset 12 (untagged), 16 (behind one 802.1Q or 802.1ad tag) and 20 (behind two). It is also correct when the driver has stripped the outer tag into metadata, because the inner EtherType is then at offset 12. A set holds 1 to 64 types; for more, write your own program. Names, numbers or a mix all work: `.ethertypes([EtherType::GOOSE, EtherType(0x88b5)])` or `.ethertypes(&[0x88b5u16])`. When you read a received frame with `p.frame()`, it steps over the same tags, so `ethertype()` is always one of the types you filtered for.
+`ethertypes` compiles to a classic-BPF program that checks the EtherType at offset 12 (untagged), 16 (behind one 802.1Q or 802.1ad tag) and 20 (behind two). It is also correct when the driver has stripped the outer tag into metadata, because the inner EtherType is then at offset 12. (So a frame with *three* tags, which the filter does not look through, passes if the driver stripped its outer one.) A set holds 1 to 64 types; for more, write your own program. Names, numbers or a mix all work: `.ethertypes([EtherType::GOOSE, EtherType(0x88b5)])` or `.ethertypes(&[0x88b5u16])`. When you read a received frame with `p.frame()`, it steps over the same tags, so `ethertype()` is always one of the types you filtered for.
 
 The default, `Filter::All`, receives every frame on the interface that the NIC accepts. Which frames the NIC accepts is decided by the address filter below.
 
@@ -50,7 +51,7 @@ A NIC normally drops frames that are not addressed to it. Three settings widen t
 | `.all_multicast(true)` | Every multicast frame | On macOS and FreeBSD this turns on promiscuous mode, because BPF has no separate all-multicast mode |
 | `.promiscuous(true)` | Every frame on the segment | Including other hosts' unicast traffic |
 
-All three are off by default. Join only the groups your protocol uses: other hosts' traffic is none of your program's business, and the [threat model](@/docs/threat-model.md) counts exposing it as a class (T-07).
+All three are off by default. Join only the groups your protocol uses.
 
 ```rust
 use rawether::{Config, EtherType, MacAddr};
@@ -63,11 +64,11 @@ Group addresses can also be parsed: `"01-1b-19-00-00-00".parse::<MacAddr>()?`.
 
 ## Your own frames
 
-By default a socket does not receive the frames this host sends on the interface. Turn that on with `.see_outgoing(true)`, for example to timestamp your own transmissions. On FreeBSD, BPF always delivers outgoing frames, so filter them yourself by source address there.
+By default a socket does not receive the frames this host sends on the interface. Turn that on with `.see_outgoing(true)`, for example to timestamp your own transmissions.
 
 ## Your own BPF program
 
-`Filter::Bpf` installs any classic-BPF program. `bpf::Program::new` checks it the way the kernel does: 1 to 4096 instructions, every jump inside the program, scratch memory indices below 16, and a return as the last instruction. So a program that would be refused at `open` is refused when you build it, with a clear message.
+`Filter::Bpf` installs any classic-BPF program. `bpf::Program::new` checks it the way the Linux kernel does: 1 to 4096 known instructions, every jump inside the program, no division by a constant zero, no constant shift of 32 or more, no read of scratch memory that some path has not written, and a return as the last instruction. So a program that would be refused at `open` is refused when you build it, with an error that names the instruction.
 
 ```rust
 use rawether::bpf::{Insn, Program, op};
@@ -83,14 +84,14 @@ let ptp_headers = Program::new(vec![
 let sock = Config::new("eth0").filter(Filter::Bpf(ptp_headers)).open()?;
 ```
 
-A filter's return value is the number of octets to keep: 0 drops the frame, `bpf::ACCEPT` keeps all of it. A frame cut short this way arrives with `is_truncated()` set and its full length in `original_len()`.
+A filter's return value is the number of octets to keep: 0 drops the frame, `bpf::ACCEPT` keeps all of it. A frame cut short this way arrives with `is_truncated()` set and its full length in `original_len()`. One exception: on the default ring, a frame larger than a slot arrives whole even if the filter keeps less of it.
 
 > [!TIP]
 > `tcpdump -dd 'ether proto 0x88f7'` prints a compiled program as `{ code, jt, jf, k }` lines that map one-to-one onto `Insn::new`. Programs from `tcpdump` are compiled for one link type; check them on sample frames before you use them.
 
 ## Testing a filter without a kernel
 
-`Program::run` interprets a program the way the kernel does, so filters can be unit-tested on any platform, without privileges:
+`Program::run` interprets a program the way the kernel does (the test suite runs thousands of generated programs through both), so filters can be unit-tested on any platform, without privileges:
 
 ```rust
 let mut frame = vec![0u8; 60];

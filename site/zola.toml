@@ -1,7 +1,7 @@
 # rawether: landing page and documentation, built with Zola (0.23.6).
 base_url = "https://hupe1980.github.io/rawether"
-title = "rawether: raw Ethernet (layer 2) sockets for Rust on Linux, macOS and FreeBSD"
-description = "rawether sends and receives raw Ethernet frames from Rust: AF_PACKET with a zero-copy TPACKET_V3 ring, in-kernel BPF filters, hardware timestamps and SO_TXTIME launch times on Linux; BPF devices on macOS and FreeBSD. For PTP, LLDP, TSN, PROFINET and other protocols below IP."
+title = "rawether: raw Ethernet (layer 2) sockets for Rust"
+description = "rawether sends and receives raw Ethernet frames from Rust: zero-copy AF_PACKET rings, BPF filters, hardware timestamps, SO_TXTIME; BPF on macOS and FreeBSD."
 default_language = "en"
 compile_sass = false
 minify_html = true

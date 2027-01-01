@@ -1,9 +1,10 @@
 +++
 title = "Receiving frames"
-description = "Receive raw Ethernet frames with rawether: blocking, timed and non-blocking receive, the zero-copy TPACKET_V3 ring and how to size it, the plain recvmsg path, truncated frames, VLAN tag restoration and counting drops."
+description = "Receive raw Ethernet frames in Rust: zero-copy AF_PACKET rings and their size, blocking and polled receive, VLAN tags, fanout over threads and drop counts."
 weight = 40
 
 [extra]
+seo_title = "Receive raw Ethernet frames in Rust · rawether"
 group = "Guides"
 +++
 
@@ -51,7 +52,7 @@ if let Some(f) = p.frame() {
 
 `Frame::new(bytes)` gives the same view over any byte slice, which keeps your protocol code testable without a socket. Some details:
 
-- **Tags.** The view steps over up to two 802.1Q (0x8100) or 802.1ad (0x88A8) tags. Those are exactly the tags the [EtherType filter](@/docs/filtering.md) steps over, so a frame the filter let through for type `x` has `ethertype() == x`.
+- **Tags.** The view steps over up to two 802.1Q (0x8100) or 802.1ad (0x88A8) tags. Those are exactly the tags the [EtherType filter](@/docs/filtering.md) steps over, so a frame the filter let through for type `x` has `ethertype() == x`. (One exception: a frame with three tags whose outer one the driver stripped passes the filter and shows its third tag.)
 - **Payload.** It is everything after the EtherType, *including padding*: Ethernet does not say where your protocol's data ends, so short frames carry zeros up to 60 octets. For a truncated packet, it is only the captured part; check `p.is_truncated()`.
 - **802.3 lengths.** A value below 0x0600 in the EtherType position is a length (802.3/LLC framing). It is reported unchanged; `f.ethertype().is_length()` says so.
 
@@ -61,52 +62,79 @@ if let Some(f) = p.frame() {
 
 | `RxPath` | Platform | How |
 |---|---|---|
-| `Ring` | Linux | A TPACKET_V3 block ring shared with the kernel. Frames are read in place, many per wake-up, but a lone frame waits for its block (up to 1 ms). The default |
-| `FrameRing` | Linux | A TPACKET_V2 per-frame ring: read in place like the block ring, but each frame is handed over as it arrives. The lowest latency without losing throughput |
+| `FrameRing` | Linux | A ring of slots in memory shared with the kernel, one per frame (TPACKET_V2). Read in place, handed over as it arrives. The default |
+| `BlockRing` | Linux | A ring of blocks with many frames each (TPACKET_V3). Read in place, the highest frame rate, but a lone frame waits for its block, 1 ms at least |
 | `Plain` | Linux | One `recvmsg` per frame. Used when you ask for it, or when `Auto` finds the kernel refusing the ring |
 | `Bpf` | macOS, FreeBSD | A BPF device's read buffer. Each `read` returns every frame waiting |
 
 Choose with `Config::rx_mode`:
 
 ```rust
-use rawether::{Config, RingConfig, RxMode};
+use rawether::{Config, FrameRingConfig, RxMode};
 
-// The default: the block ring where possible. The most frames per second.
+// The default: each frame as it arrives.
 let a = Config::new("eth0").rx_mode(RxMode::Auto);
-// Time-critical (GOOSE, PTP): each frame handed over as it arrives, without losing throughput.
-let b = Config::new("eth0").rx_mode(RxMode::low_latency());
-// A bigger block ring for bursts: 256 blocks of 64 KiB (16 MiB).
-let c = Config::new("eth0").rx_mode(RxMode::Ring(RingConfig { block_count: 256, ..RingConfig::default() }));
-// One system call per frame.
+// Recording or counting at high frame rates, where a millisecond does not matter.
+let b = Config::new("eth0").rx_mode(RxMode::throughput());
+// Room for longer bursts: 16 384 slots of 2 KiB (32 MiB).
+let c = Config::new("eth0")
+    .rx_mode(RxMode::FrameRing(FrameRingConfig { frame_count: 16_384, ..FrameRingConfig::default() }));
+// One system call per frame, and no shared memory.
 let d = Config::new("eth0").rx_mode(RxMode::Plain);
 ```
 
-With `Auto`, a ring the kernel refuses (for example under a memory limit) becomes the plain path; check `rx_path()` if it matters to you. An explicit `RxMode::Ring` or `RxMode::FrameRing` the kernel refuses fails `open` with the reason instead. A geometry that cannot work, or whose size overflows, is refused before any system call.
-
-At low frame rates the block ring adds up to `retire_ms` (1 ms by default, also the minimum) before a lone frame is handed over. If your budget is tighter than that, use `RxMode::low_latency()`: a per-frame ring of 4 096 slots of 2 048 octets (`FrameRingConfig` sets both; larger slots for jumbo frames). See [Performance](@/docs/performance.md) for the numbers.
+With `Auto`, a ring the kernel refuses (for example under a memory limit) becomes the plain path; check `rx_path()` if it matters to you. A ring you name, `RxMode::FrameRing` or `RxMode::BlockRing`, fails `open` with the reason instead. A geometry that cannot work, or whose size overflows, is refused before any system call.
 
 ## Sizing the ring
 
-The defaults are 64 blocks of 64 KiB (4 MiB), with a 1 ms block timeout:
+**The frame ring** has 4 096 slots of 2 048 octets (8 MiB):
 
-- **`block_count` is how many bursts the ring absorbs.** At low rates the kernel hands over a block after `retire_ms`, often holding a single frame. So the block count, not the byte size, is how many sparse frames wait while your code is busy.
-- **`block_size` sets how many frames one wake-up delivers** at high rates. A 64 KiB block holds about a thousand minimum-size frames. It must be a power of two and a multiple of the page size.
-- **`retire_ms` bounds the latency the ring adds** when traffic is light.
-- **`frame_size` does not cap a frame.** TPACKET_V3 packs frames by their own length. A frame is cut short only by a filter's snap length, or if it is larger than a block.
+- **`frame_count` is how many frames can wait** while your code is busy.
+- **`frame_size` is the size of a slot**, about 80 octets of headers included. The default holds a standard 1 500-octet frame. A larger one still arrives whole, through a copy that costs one more system call; on a link with jumbo frames, slots that hold them avoid that (`frame_size: 9_216`).
 
-The ring is locked into memory where the limit (`RLIMIT_MEMLOCK`) allows, and mapped normally otherwise.
+**The block ring** has 64 blocks of 64 KiB (4 MiB), with a 1 ms block timeout:
 
-On the plain and BPF paths, `Config::buffer_size` sets the receive buffer (1 MiB by default; at least 4 KiB).
+- **`block_count` is how many bursts the ring absorbs.** At low rates the kernel hands over a block after `retire_ms`, often holding a single frame. So the block count, not the byte size, is how many sparse frames wait.
+- **`block_size` sets how many frames one wake-up delivers** at high rates. It must be a power of two and a multiple of the page size. A frame larger than a block is cut short and marked truncated.
+- **`retire_ms` bounds the delay the ring adds** when traffic is light.
+- **`frame_size` does not cap a frame.** Frames are packed by their own length.
+
+Rings are locked into memory where the limit (`RLIMIT_MEMLOCK`) allows, and mapped normally otherwise.
+
+**`Config::buffer_size`** (1 MiB by default) is the kernel's receive buffer beside the ring. On Linux it bounds what waits on the plain path, the copies of frames larger than a slot, and unread transmit timestamps; without `CAP_NET_ADMIN` the system caps it at `net.core.rmem_max`. It never limits how large one frame can be, with one exception: a copy that finds it full is not kept, so that frame is cut to its slot and marked truncated. On macOS and FreeBSD it is the BPF device's buffer.
+
+## Several sockets, one interface
+
+When one core is not enough, let several sockets share an interface's frames, each on its own thread. Every frame reaches exactly one of them (Linux):
+
+```rust
+use rawether::{Config, Fanout, FanoutMode};
+
+let config = Config::new("eth0").fanout(Fanout::new(1, FanoutMode::Cpu));
+for _ in 0..4 {
+    let mut sock = config.open()?;
+    std::thread::spawn(move || while let Ok(Some(p)) = sock.recv(None) { handle(p.data()) });
+}
+```
+
+| `FanoutMode` | Picks the socket by |
+|---|---|
+| `Cpu` | The CPU the frame arrived on: cheapest, if the NIC spreads its queues over CPUs |
+| `Queue` | The NIC queue the frame arrived on |
+| `LoadBalance` | Turn, one frame each: even, but frames of one sender end up on different sockets |
+| `Hash` | The flow, so one flow stays in order on one socket. Flows are told apart by IP addresses and ports, so frames of *other* protocols (PTP, GOOSE, LLDP) may all reach the same socket |
+
+The number names the group within the network namespace. Give every member the same interface, mode, filter and `see_outgoing`. With `Fanout { rollover: true, ..Fanout::new(1, FanoutMode::Cpu) }`, a full socket passes its frames on to another member. A socket receives nothing until it has joined, so nothing is delivered twice while the group forms; a few frames may be missed in that instant.
 
 ## VLAN tags
 
-Many Linux drivers strip the outer 802.1Q or 802.1ad tag and pass it to the kernel as metadata (VLAN offload). Without help, your program would see a frame that never existed on the wire. rawether puts the tag back by default. On the ring it uses 4 octets of head-room reserved in front of each frame, so there is still no copy. `vlan_restored()` tells you when this happened, and `original_len()` includes the tag.
+Many Linux drivers strip the outer 802.1Q or 802.1ad tag and pass it to the kernel as metadata (VLAN offload). rawether puts it back by default, so you see the frame as it was on the wire. On the rings it uses 4 octets of head-room reserved in front of each frame, so there is still no copy. `vlan_restored()` tells you when this happened, and `original_len()` includes the tag.
 
-Kernels that do not report the tag's TPID (before Linux 4.x) put an 802.1ad outer tag back as 802.1Q. Turn restoration off with `.restore_vlan(false)` if you want the frame as the kernel delivered it. On macOS and FreeBSD, BPF delivers tags in place, so nothing needs restoring.
+If the kernel does not report the tag's TPID, an 802.1ad tag comes back as 802.1Q. Turn restoration off with `.restore_vlan(false)` if you want the frame as the kernel delivered it. On macOS and FreeBSD, BPF delivers tags in place, so nothing needs restoring.
 
 ## When the link goes down
 
-If the link goes down or the interface is removed while you wait, `recv` returns an error naming the interface (`ENETDOWN`). Once the link is up again, frames arrive on the same socket. A removed interface stays gone for that socket, even if one with the same name comes back, so open a new socket for it.
+If the link goes down or the interface is removed, `recv` and `try_recv` return an error naming the interface (`ENETDOWN`), once, after the frames that came before it. This holds whether you wait or only poll. Once the link is up again, frames arrive on the same socket. A removed interface stays gone for that socket, even if one with the same name comes back, so open a new socket for it.
 
 Timeouts never overflow: `recv(Some(Duration::MAX))` waits as long as `recv(None)`.
 
@@ -121,6 +149,6 @@ if s.dropped > 0 {
 }
 ```
 
-The counters are totals since the socket opened, and mean the same on every platform. `received` counts frames that passed the filter and reached the socket (on macOS and FreeBSD, once rawether has read them from the device), and `dropped` counts those that passed the filter and found no room. To drop less, enlarge the ring (more blocks), read on a dedicated thread, or filter more tightly.
+The counters are totals since the socket opened, and mean the same on every platform. `received` counts frames that passed the filter and reached the socket (on macOS and FreeBSD, once rawether has read them from the device), and `dropped` counts those that passed the filter and found no room. To drop less, enlarge the ring, read on a dedicated thread or on several, or filter more tightly.
 
 Frames lost before the socket, in the NIC's queues or the kernel's per-CPU backlog, are not in `stats()`. Look at `ethtool -S` and `/proc/net/softnet_stat` for those.

@@ -1,16 +1,16 @@
 +++
 title = "macOS and FreeBSD"
-description = "rawether on macOS and FreeBSD: BPF devices, access to /dev/bpf, in-kernel filters, multicast membership, software timestamps, and what differs from Linux."
+description = "rawether on macOS and FreeBSD: access to /dev/bpf without root, in-kernel filters, software timestamps, and what differs from Linux."
 weight = 100
 
 [extra]
+seo_title = "Raw Ethernet with BPF devices on macOS and FreeBSD · rawether"
 group = "Platforms"
 +++
 
 On macOS and FreeBSD, a rawether socket is a **BPF device** (`/dev/bpf` or `/dev/bpf0`, `/dev/bpf1`, …) attached to one interface. BPF is the facility `tcpdump` and Wireshark use. It reads and writes whole Ethernet frames and runs classic-BPF filters in the kernel, so the same `bpf::Program` works on both systems and on Linux.
 
-> [!NOTE]
-> CI sends and receives real frames through BPF on macOS 15 and macOS 26 (a `feth` pair) and on FreeBSD 14 (an `epair`): filtering, timestamps, own-frame suppression, counters, truncation and timeouts. On macOS the suite runs as an ordinary user with access to `/dev/bpf*`.
+It is [tested](@/docs/testing.md) with real frames on macOS 15 and 26 and on FreeBSD 14.
 
 ## Access
 
@@ -38,11 +38,12 @@ Without access, `open` fails with `PermissionDenied`. If every BPF device is bus
 | Receive | A read returns every frame waiting in the buffer; rawether hands them out one at a time. `rx_path()` is `RxPath::Bpf` |
 | Timestamps | Software only, from the BPF header, with microsecond resolution |
 | All-multicast | Not a separate mode: `all_multicast(true)` turns on promiscuous mode |
-| Multicast groups | BPF has no membership call. rawether joins on the interface (`SIOCADDMULTI`) and leaves the groups it joined when the socket is dropped. Joining (`SIOCADDMULTI`) needs root on macOS, even with access to `/dev/bpf*`; without it, `open` fails with `PermissionDenied`. Without root, use `promiscuous(true)` with an EtherType filter instead |
+| Multicast groups | BPF has no membership call. rawether joins on the interface (`SIOCADDMULTI`) and leaves the groups it joined when the socket is dropped. On macOS joining needs root, even with access to `/dev/bpf*`; otherwise `open` fails with `PermissionDenied`. Without root, use `promiscuous(true)` with an EtherType filter |
 | Own transmissions | Hidden unless `see_outgoing(true)` |
 | VLAN tags | Delivered in place; nothing to restore |
 | Batched send | One `write` per frame |
 | Launch time | Not available: `tx_time` makes `open` fail with `Unsupported` |
+| Fanout | Not available: `fanout` makes `open` fail with `Unsupported` |
 | Priority, qdisc bypass | Ignored: these tune Linux's queueing and have no BPF equivalent |
 | `tx_errors()` | Always 0 |
 | `drop_capabilities()` | Does nothing. The open descriptor already holds the access |

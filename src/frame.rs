@@ -349,7 +349,7 @@ mod tests {
         f
     }
 
-    /// Spec 002 SR-003: out-of-range fields are refused; the TCI layout is pcp|dei|vid.
+    /// Out-of-range fields are refused; the TCI layout is pcp|dei|vid.
     #[test]
     fn a_tag_refuses_out_of_range_fields_and_lays_out_its_tci() {
         assert!(VlanTag::new(TagKind::Customer, 8, false, 1).is_err());
@@ -365,7 +365,6 @@ mod tests {
         assert!(VlanTag::new(TagKind::Customer, 0, false, 0).is_ok(), "priority-only tag");
     }
 
-    /// Spec 002 story 1, scenarios 1–3.
     #[test]
     fn a_view_names_the_header_fields_with_and_without_tags() {
         let f = raw(&[], 0, 0x88b5, 60);
@@ -395,7 +394,7 @@ mod tests {
         assert_eq!(Frame::new(&raw(&[], 0, 0x88b5, 0)).expect("header only").payload(), &[] as &[u8]);
     }
 
-    /// Spec 002 SR-001: every slice up to 24 octets, with each TPID at the tag positions, has a
+    /// Threat model T-03: every slice up to 24 octets, with each TPID at the tag positions, has a
     /// view exactly when its announced header fits, and nothing panics.
     #[test]
     fn a_view_is_total_over_small_inputs() {
@@ -425,7 +424,7 @@ mod tests {
         }
     }
 
-    /// Spec 002 SR-001: random slices up to 1600 octets, biased towards tags.
+    /// Threat model T-03: random slices up to 1600 octets, biased towards tags.
     #[test]
     fn a_view_never_panics_on_random_frames() {
         let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -456,7 +455,7 @@ mod tests {
         }
     }
 
-    /// Spec 002 SR-002: the view and `Program::ethertypes` agree on every tag layout, for sets
+    /// Threat model T-03: the view and `Program::ethertypes` agree on every tag layout, for sets
     /// that contain no TPID.
     #[test]
     fn the_view_and_the_ethertype_filter_agree() {
@@ -488,7 +487,7 @@ mod tests {
         }
     }
 
-    /// Spec 002 SR-004: a reused buffer holds exactly the new frame, zero-padded.
+    /// Threat model T-11: a reused buffer holds exactly the new frame, zero-padded.
     #[test]
     fn building_replaces_the_buffer_and_pads_with_zeros() {
         let b = FrameBuilder::new(B, A, EtherType(0x88b5));
@@ -512,7 +511,7 @@ mod tests {
         assert!(small.iter().all(|&o| o == 0xaa), "nothing written");
     }
 
-    /// Spec 002 story 2, scenarios 1–3, and SC-002: built frames round-trip through the view.
+    /// Built frames round-trip through the view.
     #[test]
     fn built_frames_round_trip_through_the_view() {
         let c = VlanTag::new(TagKind::Customer, 3, false, 42).expect("tag");
@@ -546,7 +545,7 @@ mod tests {
         }
     }
 
-    /// Spec 002 SR-005 and story 3: a reply goes back to the sender with the same tags and type;
+    /// Threat model T-10: a reply goes back to the sender with the same tags and type;
     /// a group source gets none.
     #[test]
     fn a_reply_goes_back_to_the_sender_and_never_to_a_group() {

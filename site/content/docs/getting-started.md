@@ -1,9 +1,10 @@
 +++
 title = "Getting started"
-description = "Install rawether, give a binary the privilege to open raw sockets without running as root, and receive and send your first Ethernet frames on Linux, macOS or FreeBSD."
+description = "Install rawether, open a raw Ethernet socket without running as root, and receive and send your first frames from Rust on Linux, macOS or FreeBSD."
 weight = 10
 
 [extra]
+seo_title = "Open a raw Ethernet socket in Rust without root · rawether"
 group = "Start"
 +++
 
@@ -35,7 +36,7 @@ sudo setcap cap_net_raw+ep target/debug/my-tool
 docker run --cap-add NET_RAW …
 ```
 
-Two features may need more. `Timestamping::Hardware` needs `CAP_NET_ADMIN` only to switch on a NIC that stamps nothing yet; see [Timestamps](@/docs/timestamps.md). Launch times need an `etf` or `taprio` qdisc, which you install with `tc`, outside your program.
+Two features may need more. `Timestamping::Hardware` needs `CAP_NET_ADMIN` only to switch on a NIC that stamps nothing yet; see [Timestamps](@/docs/timestamps.md). Launch times need a qdisc that honours them, such as `etf`, which you install with `tc`, outside your program.
 
 After opening your sockets, call `rawether::drop_capabilities()`. It sheds every capability for the whole process, and refuses with an error if another thread is already running, so call it before spawning threads or building an async runtime.
 
@@ -85,12 +86,13 @@ The builder writes the header and pads the frame. The NIC appends the frame chec
 
 ## Run the examples
 
-The repository has three examples:
+The repository has four examples:
 
 ```sh
 cargo run --example sniff -- eth0 88cc 88f7  # print frames with timestamps
 cargo run --example lldp  -- eth0            # announce over LLDP, list neighbours
 cargo run --example echo  -- eth0 88b5       # reflect one EtherType, in batches
+cargo run --example txstamp -- eth0 10       # send frames, print when each one left
 ```
 
 On Linux, run `cargo build --examples` first, then `sudo setcap cap_net_raw+ep target/debug/examples/sniff` (or the example you want).

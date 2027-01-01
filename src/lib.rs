@@ -7,11 +7,14 @@
 //! |---|---|---|
 //! | EtherType filter, tagged or not; custom classic BPF | ✓ in kernel | ✓ in kernel |
 //! | Multicast membership, all-multicast, promiscuous | ✓ | ✓ (all-multicast via promiscuous) |
-//! | Receive ring (TPACKET_V3), zero-copy | ✓, `recvmsg` fallback | read buffer |
+//! | Receive from shared memory, each frame as it arrives | ✓ (TPACKET_V2; `recvmsg` fallback) | read buffer |
+//! | Receive in blocks, for the highest frame rates | ✓ (TPACKET_V3) | — |
+//! | Several sockets sharing an interface's frames | ✓ (fanout) | — |
+//! | Transmit timestamps | hardware or software, by frame | — |
 //! | Receive timestamps | hardware or software, labelled | software |
 //! | Stripped VLAN tags put back | ✓ | not needed |
 //! | Batched send | `sendmmsg` | loop |
-//! | Launch-time send (`SO_TXTIME`), `SO_PRIORITY`, qdisc bypass | ✓ | — |
+//! | Launch-time send (`SO_TXTIME`), alone or in batches; `SO_PRIORITY`; qdisc bypass | ✓ | — |
 //! | Drop counters | ✓ | ✓ |
 //! | Pollable fd, non-blocking, timed receive | ✓ | ✓ |
 //!
@@ -30,6 +33,9 @@
 //! }
 //! # Ok(()) }
 //! ```
+//!
+//! By default each frame is handed over as it arrives; [`RxMode::throughput`] trades about a
+//! millisecond of delay for the highest frame rate.
 //!
 //! Receiving hands out a [`Packet`] that borrows the socket's ring or buffer until the next
 //! receive, so a steady-state loop never allocates.
@@ -71,7 +77,8 @@
 //! More guides, including launch-time transmission, hardware timestamps and event-loop
 //! integration, are on the [rawether website](https://hupe1980.github.io/rawether/).
 
-#![deny(unsafe_op_in_unsafe_fn)]
+// Unsafe code is allowed in the operating-system backends only: see `sys`.
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 pub mod bpf;
 #[cfg(any(target_os = "macos", target_os = "freebsd", test, fuzzing))]
@@ -89,10 +96,14 @@ pub mod threat_model;
 #[cfg(any(target_os = "linux", test, fuzzing))]
 mod vlan;
 
+use std::cell::Cell;
 use std::io;
+use std::marker::PhantomData;
 use std::time::Duration;
 
-pub use config::{Clock, Config, Filter, FrameRingConfig, RingConfig, RxMode, Timestamping, TxTime};
+pub use config::{
+    BlockRingConfig, Clock, Config, Fanout, FanoutMode, Filter, FrameRingConfig, RxMode, Timestamping, TxTime,
+};
 pub use ethertype::EtherType;
 pub use frame::{Frame, FrameBuilder, TagKind, VlanTag};
 pub use packet::{
@@ -100,10 +111,29 @@ pub use packet::{
 };
 
 /// An open raw socket on one interface.
+///
+/// It can move to another thread, but not be shared between threads, on every platform:
+///
+/// ```compile_fail,E0277
+/// fn share(sock: &rawether::Socket) {
+///     std::thread::scope(|s| {
+///         s.spawn(|| sock.send(&[0; 60])); // error: `Socket` is not `Sync`
+///     });
+/// }
+/// ```
+///
+/// To receive on several threads, open one socket for each in a [group](Config::fanout).
 #[derive(Debug)]
 pub struct Socket {
     inner: sys::Inner,
+    /// Not every backend has state that forbids sharing; the type is the same on all of them.
+    _not_sync: PhantomData<Cell<()>>,
 }
+
+const _: () = {
+    const fn is_send<T: Send>() {}
+    is_send::<Socket>();
+};
 
 impl Socket {
     /// Open a socket as `config` describes.
@@ -113,7 +143,7 @@ impl Socket {
     pub fn open(config: &Config) -> io::Result<Socket> {
         config.validate()?;
         let program = config.program()?;
-        Ok(Socket { inner: sys::Inner::open(config, program.as_ref())? })
+        Ok(Socket { inner: sys::Inner::open(config, program.as_ref())?, _not_sync: PhantomData })
     }
 
     /// The interface's name.
@@ -139,8 +169,12 @@ impl Socket {
     /// Wait for the next frame for at most `timeout` (`None`: indefinitely). `Ok(None)` when the
     /// time ran out, or at once on a non-blocking socket with nothing waiting.
     ///
+    /// Fails when the link goes down or the interface disappears ([`std::io::ErrorKind::NetworkDown`]),
+    /// waiting or not, once the frames that came before have been received. The error is reported
+    /// once; after the link is up again, frames arrive on the same socket.
+    ///
     /// The packet borrows the socket, so its memory cannot be handed back to the kernel while it
-    /// is in use (threat model T-02, SR-002):
+    /// is in use (threat model T-02):
     ///
     /// ```compile_fail
     /// # fn f(sock: &mut rawether::Socket) -> std::io::Result<()> {
@@ -153,12 +187,18 @@ impl Socket {
         self.inner.recv(timeout)
     }
 
-    /// The next frame if one is already waiting.
+    /// The next frame if one is already waiting: [`recv`](Self::recv) with no time to wait.
     pub fn try_recv(&mut self) -> io::Result<Option<Packet<'_>>> {
         self.inner.recv(Some(Duration::ZERO))
     }
 
     /// Send one frame: destination MAC first, at least 14 octets, no frame check sequence.
+    ///
+    /// A frame the system refuses fails with the system's own error, readable with
+    /// [`raw_os_error`](std::io::Error::raw_os_error) and [`kind`](std::io::Error::kind), on
+    /// Linux for example `ENETDOWN` (the link is down), `EMSGSIZE` (larger than the interface's
+    /// MTU) or `ENOBUFS` (the queue is full, or refused the launch time). The same holds for every
+    /// send method.
     pub fn send(&self, frame: &[u8]) -> io::Result<()> {
         check_frame(frame)?;
         self.inner.send(frame)
@@ -166,18 +206,46 @@ impl Socket {
 
     /// Send one frame to leave at `launch_ns` nanoseconds on the configured launch-time clock
     /// ([`Config::tx_time`]; read the clock with [`clock_now`]).
+    ///
+    /// Fails with `InvalidInput` unless [`Config::tx_time`] is set, and with `ENOBUFS` when the
+    /// queueing discipline refuses the launch time because it is past or on another clock;
+    /// [`tx_errors`](Self::tx_errors) then counts it.
     pub fn send_at(&self, frame: &[u8], launch_ns: u64) -> io::Result<()> {
         check_frame(frame)?;
         self.inner.send_at(frame, launch_ns)
     }
 
     /// Send several frames with as few system calls as the platform allows. Returns how many
-    /// were sent, which is all of them unless an error interrupted the batch.
-    pub fn send_batch(&mut self, frames: &[&[u8]]) -> io::Result<usize> {
+    /// were sent, counted from the first: fewer than all when the system refused the next one,
+    /// whose error sending it again returns; an error when it refused the first.
+    pub fn send_batch(&self, frames: &[&[u8]]) -> io::Result<usize> {
         for f in frames {
             check_frame(f)?;
         }
         self.inner.send_batch(frames)
+    }
+
+    /// Send several frames, each to leave at its own launch time, as [`send_at`](Self::send_at)
+    /// does for one: `(frame, launch_ns)`. Returns what [`send_batch`](Self::send_batch) returns.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    /// use rawether::{Clock, Config, TxTime};
+    ///
+    /// # fn main() -> std::io::Result<()> {
+    /// # let frame = [0u8; 60];
+    /// let sock = Config::new("eth0").tx_time(TxTime::default()).open()?;
+    /// // The next millisecond of a stream with one frame every 250 µs, 1 ms ahead.
+    /// let start = (rawether::clock_now(Clock::Tai)? + Duration::from_millis(1)).as_nanos() as u64;
+    /// let cycle: [(&[u8], u64); 4] = std::array::from_fn(|k| (&frame[..], start + k as u64 * 250_000));
+    /// assert_eq!(sock.send_batch_at(&cycle)?, 4);
+    /// # Ok(()) }
+    /// ```
+    pub fn send_batch_at(&self, frames: &[(&[u8], u64)]) -> io::Result<usize> {
+        for (f, _) in frames {
+            check_frame(f)?;
+        }
+        self.inner.send_batch_at(frames)
     }
 
     /// Frames received and dropped since the socket was opened.
@@ -403,7 +471,7 @@ mod tests {
         }
     }
 
-    /// Threat model T-07 (SR-007).
+    /// Threat model T-07.
     #[test]
     fn the_default_configuration_is_neither_promiscuous_nor_all_multicast() {
         let c = Config::new("eth0");

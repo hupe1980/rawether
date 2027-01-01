@@ -1,13 +1,14 @@
 +++
 title = "Timestamps"
-description = "Receive and transmit timestamps in rawether: the kernel's or the NIC's clock, labelled per frame, transmit timestamps matched to their frame by id, the PTP hardware clock behind an interface, and a NIC configuration that is never lowered."
+description = "Hardware and software timestamps for received and sent Ethernet frames in Rust (SO_TIMESTAMPING), matched by id, safe next to ptp4l."
 weight = 50
 
 [extra]
+seo_title = "Hardware timestamps for Ethernet frames in Rust · rawether"
 group = "Guides"
 +++
 
-Protocols such as PTP, or latency measurements, care about when a frame arrived. rawether attaches a `Timestamp` to every frame and says whose clock produced it, because the clocks differ.
+rawether attaches a `Timestamp` to every received frame and says whose clock made it: the NIC's, the kernel's or its own. On Linux, sent frames have one too.
 
 ## Choosing
 
@@ -53,14 +54,17 @@ A NIC's timestamping configuration is device-wide: `ptp4l` and other programs re
 | The NIC currently | rawether |
 |---|---|
 | Stamps what you asked for (received frames: all or PTP only; transmitted frames: on or a one-step mode), as `ptp4l` sets it | Leaves it alone and asks for its stamps. No `CAP_NET_ADMIN` needed |
-| Stamps nothing in the direction you asked for | Widens only that: the receive filter from none to all, transmit stamping from off to on. Needs `CAP_NET_ADMIN` |
+| Stamps nothing in the direction you asked for | Widens only that: the receive filter from none to all or, on a card that refuses that, to PTP event frames; transmit stamping from off to on. Needs `CAP_NET_ADMIN` |
 | Has no hardware stamping, or its configuration cannot be read | Writes nothing; frames get `Software` stamps |
 
 `sock.timestamping()` tells you what the socket delivers, and each frame's `t.source` says what it got. With a PTP-only filter, PTP frames are stamped `Hardware` and the others `Software`. `ethtool -T eth0` lists what a NIC supports.
 
+> [!NOTE]
+> Hardware stamping is tested as logic, for every NIC configuration, but not on a real card.
+
 ## Transmit timestamps
 
-PTP, Sampled Values publishers and latency measurements need the time a frame *left*. Turn on transmit timestamps (Linux), note each frame's id, and read the timestamps back:
+To learn when a frame *left*, turn on transmit timestamps (Linux), note each frame's id, and read the timestamps back:
 
 ```rust
 use std::time::Duration;
@@ -77,8 +81,8 @@ if let Some(t) = sock.tx_timestamp(Some(Duration::from_millis(10)))? {
 
 - **Ids.** Every frame sent gets the next id, singly or in a batch (consecutive ids), with or without a launch time. On Linux 6.13 and later rawether passes each id to the kernel (`SCM_TS_OPT_ID`), so ids stay exact even when a send fails. On older kernels the kernel numbers frames itself, and a send refused after numbering (a qdisc drop) shifts later ids by one. rawether detects which applies.
 - **Order.** Timestamps may come back out of order: match them by `id`.
-- **Clock.** `Hardware` is the NIC's clock where it stamps transmitted frames, otherwise you get `Software` (the kernel's, as the frame reaches the driver). `sock.tx_timestamping()` says which.
-- **Read as you go.** The kernel holds only a few hundred unread reports (bounded by the socket's receive buffer) and drops the rest silently. rawether keeps up to 1 024 that it has read; beyond that it drops the oldest and counts them in `tx_errors().timestamps_lost`.
+- **Clock.** `Hardware` is the NIC's clock where it stamps transmitted frames, otherwise you get `Software` (the kernel's, as the frame reaches the driver). `sock.tx_timestamping()` says which. A few drivers stamp transmitted frames in neither way, such as veth on Linux 4.19; then none arrive, and `timestamp_info` says so beforehand.
+- **Read as you go.** The kernel holds only a few hundred unread reports (bounded by the socket's receive buffer, `Config::buffer_size`) and drops the rest silently. rawether keeps up to 1 024 that it has read; beyond that it drops the oldest and counts them in `tx_errors().timestamps_lost`.
 - **Launch times.** Timestamps and launch-time drop reports share the kernel's error queue; rawether separates them, so neither loses the other.
 
 ## Which clock
