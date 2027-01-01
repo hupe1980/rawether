@@ -78,9 +78,10 @@ llms:
     done
     exit $status
 
-# The pure modules under Miri (system calls are skipped).
+# The pure modules under Miri (system calls are skipped), with the host's backend and Linux's.
 miri:
     cargo +nightly miri test --lib
+    cargo +nightly miri test --lib --target x86_64-unknown-linux-gnu
 
 # Every fuzz target for `secs` seconds (cargo-fuzz, nightly).
 fuzz secs="60":

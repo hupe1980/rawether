@@ -393,6 +393,7 @@ mod tests {
     /// Threat model T-18: a copy is consumed with its own slot, whether the slot is delivered,
     /// skipped because this host sent the frame, or skipped because its header is unusable.
     #[test]
+    #[cfg_attr(miri, ignore)] // a datagram socket pair
     fn a_skipped_slot_takes_its_copy_with_it() {
         let (kernel, socket) = UnixDatagram::pair().expect("a socket pair");
         let (mut r, mut q) = (ring(), Queue::new(true));
